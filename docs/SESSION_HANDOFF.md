@@ -1,5 +1,54 @@
 # Continuidade da sessão
 
+## Folha MOCK — fechamento em lote
+
+- Criados fechamento transacional por data e ação na visão de equipe, com confirmação dos valores exibidos, comparação SHA-256 do relatório, bloqueio ordenado por funcionário e preservação das quinzenas já fechadas. Alterações concorrentes retornam conflito; repetição idêntica é idempotente. A etapa não aprova nem envia pagamentos e não há reabertura.
+- Migration 0022 adicionada apenas para bancos de teste; aplicação em produção exige avaliação e autorização específica. O relatório é limitado a 200 funcionários.
+- Teste PostgreSQL direcionado passou para relatório alterado, fechamento concorrente idempotente e preservação de fechamento existente; Clippy, lint, testes unitários do frontend e build passaram. O teste de navegador do fechamento em lote e a verificação completa final seguem pendentes neste registro.
+
+## Folha MOCK — painel de equipe e relatório
+
+- Implementados painel por data com indicadores, gráfico, tabela e impressão atualizada no servidor; contagens de faltas, desconto, valor e situação distinguem prévia, fechamento e estados MOCK. Nome fictício pode ser corrigido com idempotência, auditoria e controle contra alteração concorrente; histórico salarial permanece separado. Preparação em lote cria apenas solicitações elegíveis de quinzenas fechadas e conserva aprovação individual.
+- Validados backend com PostgreSQL descartável (27 testes passaram, 1 ignorado, mais 2 de modos), Clippy, lint, 8 testes Vitest e build. Playwright em pilha E2E isolada passou nos cenários de edição, relatório, preparação em lote e PDF, além dos cenários de folha e acessibilidade desktop/celular; fluxo completo com MFA também passou. Nenhuma homologação bancária.
+- Migrations 0020 e 0021 foram aplicadas somente em bancos de teste. A 0020 preenche o nome original dos funcionários existentes; aplicação em produção exige avaliação e autorização específica. Preparação em lote é MOCK, não envia pagamentos, e não fecha quinzenas automaticamente. Contas e funcionários sintéticos criados nos testes permanecem no volume E2E.
+
+## Interface da folha MOCK
+
+- Redesenhada a página da folha com painel responsivo, cadastro expansível, resumo da quinzena, seleção rápida dos dias 05/20, histórico de lançamentos e progresso do pagamento. O cartão do funcionário considera o histórico salarial para a data selecionada. Mensagens de erro do pagamento ficam próximas à prévia.
+- Validado: lint, 8 testes Vitest, build e Playwright no ambiente E2E isolado. Passaram o fluxo completo com MFA e os três cenários anteriores da folha; o teste novo verificou seleção rápida, ausência de transbordamento em celular e axe em desktop e modo escuro no celular. Conferida visualmente a tela em desktop e celular. Apenas dados sintéticos foram usados; a stack E2E foi encerrada após os testes.
+
+## Folha MOCK — validação do fluxo completo
+
+- Fluxo de cadastro, lançamento, fechamento, solicitação, aprovação independente, agendamento e liquidação simulada passou em Playwright com administradores e MFA sintéticos separados, na stack E2E isolada. Os três cenários anteriores da folha também passaram. `folha-fluxo.spec.ts` exige `E2E_FOLHA_USERS` com três contas novas; sem essa variável o cenário é ignorado, conforme `docs/desenvolvimento.md`.
+- Suíte geral Playwright: 11 passaram, 1 ignorado por não receber as contas adicionais e 1 falhou no login em recebimentos; os quatro testes do arquivo de recebimentos passaram na repetição. A causa do erro pontual de login não foi confirmada. O artefato temporário desse erro continha a senha sintética E2E; foi sanitizado e restrito a modo 600. A senha apareceu na saída da ferramenta desta sessão e deve ser considerada exposta no contexto da sessão.
+- Suíte Rust com PostgreSQL descartável: 27 passaram, 1 ignorado, mais 2 testes de modos; acrescentados testes de concorrência entre fechamento e lançamento e isolamento entre empresas. `cargo fmt --check`, Clippy, `cargo audit`, lint, `npm audit`, 8 testes Vitest e build passaram. A suíte ignorada depende de flags separadas de envio simulado e não foi executada nesta validação. Nenhuma homologação bancária foi realizada.
+- Limitações operacionais: somente dados sintéticos, sem integração bancária; a simulação não representa crédito. Não há reabertura de fechamento ou ajuste posterior. Migrations 0017–0019 foram aplicadas somente em bancos de teste; sua aplicação em produção exige autorização específica. Contas sintéticas adicionais e dados de teste foram criados no volume E2E e preservados.
+
+## Folha MOCK — liquidação simulada
+
+- Migration 0019, endpoint e interface registram `LIQUIDADO_MOCK` manualmente após agendamento fictício, com MFA, auditoria e idempotência. Simulação aceita qualquer data e não representa crédito bancário. Repetições de aprovação e agendamento preservam o estado liquidado.
+- Validações: `cargo test --locked --features testes-postgres` em banco descartável (27 passaram, 1 ignorado e 2 testes de modos); teste direcionado repetido após ampliar os cenários de MFA inválido e repetição das etapas; Clippy com todos os alvos/recursos, lint, 8 testes e build frontend passaram. Não houve teste em navegador.
+- Permanecem pendentes teste em navegador, casos ampliados de concorrência e revisão de segurança. As migrations 0017–0019 não foram aplicadas à produção; a inicialização da API as aplicaria e exige autorização específica. Não houve homologação bancária.
+
+## Folha MOCK — solicitação e aprovação
+
+- Migration 0018 cria solicitação por fechamento; chave fictícia é gerada do UUID e não recebe dados bancários. Outro ADMIN aprova com MFA, idempotência e auditoria. Após aprovação, ADMIN pode registrar agendamento MOCK com MFA. A tela consulta e executa o fluxo; resposta afirma ausência de envio e agendamento bancário. Valor positivo limitado a R$ 100.000,00.
+- Testados em PostgreSQL descartável: `cargo test --locked --features testes-postgres` (27 passaram, 1 ignorado, mais 2 testes de modos); criação concorrente idempotente, autoaprovação negada, MFA inválido, aprovação e agendamento idempotentes, sem efeito bancário. Clippy com todos os alvos/recursos, lint e build frontend passaram; Vitest passou 8 testes. Não houve validação em navegador.
+- Permanecem pendentes liquidação simulada, teste de interface em navegador, casos ampliados de concorrência e revisão de segurança. As migrations 0017 e 0018 não foram aplicadas à produção e exigem autorização específica. Não houve homologação bancária.
+
+## Folha MOCK — fechamento
+
+- Criada migration 0017 e rotas de fechamento e consulta por funcionário/data. O fechamento grava os valores do servidor, com auditoria e idempotência; bloqueia criação e cancelamento no período e mudanças salariais que afetariam fechamento. Não há reabertura ou ajuste posterior. A tela permite fechar e consultar valores fictícios.
+- `cargo test --locked --features testes-postgres sessoes_permissoes_e_segregacao` passou em PostgreSQL descartável, cobrindo fechamento concorrente com a mesma chave, leitura do valor, conflito com outra chave, lançamento tardio e cancelamento. Clippy com todos os recursos, lint frontend e oito testes Vitest passaram; build frontend executado em diretório temporário.
+- Permanecem pendentes chave Pix fictícia, vínculo com pagamentos e aprovação separada, testes mais amplos de concorrência e revisão de segurança. Não há autorização de pagamento real. A migration não foi aplicada a produção e requer autorização específica.
+
+## Folha MOCK — prévia no servidor
+
+- A interface oculta a prévia anterior enquanto uma nova consulta está em andamento ou falha. Teste PostgreSQL direcionado ampliado para RBAC e limites do período 21–05, incluindo a exclusão do dia 06; passou em banco descartável. Lint frontend passou.
+- Acrescentada rota de prévia por funcionário e data, calculada no servidor em centavos, e conectada à tela; alterações de lançamentos e salários invalidam a consulta. A simulação sem funcionário continua local.
+- Validados: `cargo test --locked --bin inter-pj-manager` (25 testes); `cargo test --locked --features testes-postgres sessoes_permissoes_e_segregacao` em PostgreSQL descartável em loopback (1 teste); Clippy com todos os alvos e recursos; lint, 8 testes e build do frontend. Build e testes usaram diretórios temporários devido a artefatos preexistentes sem permissão de escrita. Não houve homologação bancária.
+- Pendente concluir fechamento transacional imutável, política de lançamentos após fechamento, chave Pix fictícia e vínculo com aprovação e agendamento MOCK; integração real depende de contrato, homologação e autorização. Não tratar a prévia como folha pronta para uso real.
+
 ## Folha MOCK — histórico salarial
 
 - Criados histórico de alterações salariais e seleção do salário vigente na prévia. Alterações são auditadas, idempotentes, restritas a ADMIN e à empresa, e só podem começar em pagamentos futuros (05 ou 20, comparação pela data UTC). O salário inicial permanece no cadastro. Alterações salariais não podem ser editadas ou canceladas nesta versão.

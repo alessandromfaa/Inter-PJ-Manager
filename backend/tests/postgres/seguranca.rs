@@ -258,7 +258,7 @@ async fn exercitar_seguranca_folha(
     actor: Uuid,
 ) -> Result<()> {
     let employee = Uuid::new_v4();
-    query("INSERT INTO mock_payroll_employees(id,company_id,creator_id,idempotency_key,name,salary_cents) VALUES($1,$2,$3,$4,'Funcionário de outra empresa',300000)")
+    query("INSERT INTO mock_payroll_employees(id,company_id,creator_id,idempotency_key,name,original_name,salary_cents) VALUES($1,$2,$3,$4,'Funcionário de outra empresa','Funcionário de outra empresa',300000)")
         .bind(employee).bind(other).bind(actor).bind(Uuid::new_v4()).execute(pool).await?;
     let entries = format!("/api/mock/folha/lancamentos?funcionario_id={employee}");
     let entry = json!({"funcionario_id":employee,"tipo":"FALTA_INJUSTIFICADA","data":"2026-11-20","valor_centavos":null,"idempotencia":Uuid::new_v4()});
@@ -266,12 +266,44 @@ async fn exercitar_seguranca_folha(
     query("INSERT INTO mock_payroll_entries(id,company_id,employee_id,creator_id,idempotency_key,kind,occurred_on) VALUES($1,$2,$3,$4,$5,'FALTA_INJUSTIFICADA','2026-11-20')")
         .bind(foreign_entry).bind(other).bind(employee).bind(actor).bind(Uuid::new_v4()).execute(pool).await?;
     let foreign_cancel = format!("/api/mock/folha/lancamentos/{foreign_entry}/cancelar");
+    let foreign_preview =
+        format!("/api/mock/folha/previa?funcionario_id={employee}&pagamento=2026-11-20");
     let cancel_input = json!({"idempotencia":Uuid::new_v4()});
     let employee_input = json!({"nome":"Funcionário fictício","salario_centavos":"300000","idempotencia":Uuid::new_v4()});
     for (path, body) in [
         ("/api/mock/folha/funcionarios", None),
         ("/api/mock/folha/funcionarios", Some(employee_input)),
         (entries.as_str(), None),
+        (foreign_preview.as_str(), None),
+        ("/api/mock/folha/relatorio?pagamento=2026-11-20", None),
+        (
+            "/api/mock/folha/fechamentos/lote",
+            Some(
+                json!({"pagamento":"2026-11-20","idempotencia":Uuid::new_v4(),"revisao":"0".repeat(64)}),
+            ),
+        ),
+        (
+            "/api/mock/folha/pagamentos/preparar-lote",
+            Some(json!({"pagamento":"2026-11-20","idempotencia":Uuid::new_v4()})),
+        ),
+        (
+            "/api/mock/folha/funcionarios/00000000-0000-0000-0000-000000000000/editar",
+            Some(json!({"nome_anterior":"A","nome":"B","idempotencia":Uuid::new_v4()})),
+        ),
+        (
+            "/api/mock/folha/fechamentos?funcionario_id=00000000-0000-0000-0000-000000000000&pagamento=2026-11-20",
+            None,
+        ),
+        (
+            "/api/mock/folha/pagamentos?funcionario_id=00000000-0000-0000-0000-000000000000&pagamento=2026-11-20",
+            None,
+        ),
+        (
+            "/api/mock/folha/pagamentos",
+            Some(
+                json!({"funcionario_id":employee,"pagamento":"2026-11-20","idempotencia":Uuid::new_v4()}),
+            ),
+        ),
         ("/api/mock/folha/lancamentos", Some(entry.clone())),
         (foreign_cancel.as_str(), Some(cancel_input.clone())),
         (
@@ -329,7 +361,7 @@ async fn exercitar_seguranca_folha(
     assert!(!cancelled);
     assert_eq!(chamada(api, "/api/mock/folha/salarios", cookie, Some(json!({"funcionario_id":employee,"vigente_a_partir":"2099-01-05","salario_centavos":"350000","idempotencia":Uuid::new_v4()})), origin).await.status(), StatusCode::NOT_FOUND);
     let own = Uuid::new_v4();
-    query("INSERT INTO mock_payroll_employees(id,company_id,creator_id,idempotency_key,name,salary_cents) SELECT $1,company_id,id,$2,'Funcionário fictício',300000 FROM users WHERE id=$3")
+    query("INSERT INTO mock_payroll_employees(id,company_id,creator_id,idempotency_key,name,original_name,salary_cents) SELECT $1,company_id,id,$2,'Funcionário fictício','Funcionário fictício',300000 FROM users WHERE id=$3")
         .bind(own).bind(Uuid::new_v4()).bind(user).execute(pool).await?;
     let salary_key = Uuid::new_v4();
     let salary = json!({"funcionario_id":own,"vigente_a_partir":"2099-01-05","salario_centavos":"350000","idempotencia":salary_key});
@@ -364,6 +396,17 @@ async fn exercitar_seguranca_folha(
     let rows: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["salario_centavos"], "350000");
+    let report = chamada(
+        api,
+        "/api/mock/folha/relatorio?pagamento=2099-01-05",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(report.status(), StatusCode::OK);
+    let report: Value = serde_json::from_slice(&to_bytes(report.into_body(), 65536).await?)?;
+    assert_eq!(report[0]["total_centavos"], "175000");
     let entry_key = Uuid::new_v4();
     let payload = json!({"funcionario_id":own,"tipo":"FALTA_INJUSTIFICADA","data":"2026-11-20","valor_centavos":null,"idempotencia":entry_key});
     let created = chamada(
@@ -375,6 +418,129 @@ async fn exercitar_seguranca_folha(
     )
     .await;
     assert_eq!(created.status(), StatusCode::CREATED);
+    let preview = chamada(
+        api,
+        &format!("/api/mock/folha/previa?funcionario_id={own}&pagamento=2026-11-20"),
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview: Value = serde_json::from_slice(&to_bytes(preview.into_body(), 65536).await?)?;
+    assert_eq!(preview["base"], "150000");
+    assert_eq!(preview["faltas"], "10000");
+    assert_eq!(preview["total"], "140000");
+    let report = chamada(
+        api,
+        "/api/mock/folha/relatorio?pagamento=2026-11-20",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(report.status(), StatusCode::OK);
+    let report: Value = serde_json::from_slice(&to_bytes(report.into_body(), 65536).await?)?;
+    assert_eq!(report.as_array().unwrap().len(), 1);
+    assert_eq!(report[0]["funcionario_id"], own.to_string());
+    assert_eq!(report[0]["faltas_injustificadas"], 1);
+    assert_eq!(report[0]["desconto_faltas_centavos"], "10000");
+    assert_eq!(report[0]["total_centavos"], "140000");
+    assert_eq!(report[0]["situacao"], "PREVIA");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/relatorio?pagamento=2026-11-21",
+            cookie,
+            None,
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for (kind, date, amount) in [
+        ("PRODUCAO", "2026-11-21", "501"),
+        ("ADIANTAMENTO", "2026-12-05", "101"),
+        ("PRODUCAO", "2026-12-06", "900"),
+    ] {
+        let payload = json!({"funcionario_id":own,"tipo":kind,"data":date,"valor_centavos":amount,"idempotencia":Uuid::new_v4()});
+        assert_eq!(
+            chamada(
+                api,
+                "/api/mock/folha/lancamentos",
+                cookie,
+                Some(payload),
+                origin
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+    }
+    let preview = chamada(
+        api,
+        &format!("/api/mock/folha/previa?funcionario_id={own}&pagamento=2026-12-05"),
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview: Value = serde_json::from_slice(&to_bytes(preview.into_body(), 65536).await?)?;
+    assert_eq!(preview["producao"], "501");
+    assert_eq!(preview["adiantamentos"], "101");
+    assert_eq!(preview["faltas"], "0");
+    assert_eq!(preview["total"], "150400");
+    let justified = json!({"funcionario_id":own,"tipo":"FALTA_JUSTIFICADA","data":"2026-12-04","valor_centavos":null,"idempotencia":Uuid::new_v4()});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/lancamentos",
+            cookie,
+            Some(justified),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let report = chamada(
+        api,
+        "/api/mock/folha/relatorio?pagamento=2026-12-05",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(report.status(), StatusCode::OK);
+    let report: Value = serde_json::from_slice(&to_bytes(report.into_body(), 65536).await?)?;
+    assert_eq!(report[0]["faltas_justificadas"], 1);
+    assert_eq!(report[0]["total_centavos"], "150400");
+    assert_eq!(
+        chamada(
+            api,
+            &format!("/api/mock/folha/previa?funcionario_id={employee}&pagamento=2026-11-20"),
+            cookie,
+            None,
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        chamada(
+            api,
+            &format!("/api/mock/folha/previa?funcionario_id={own}&pagamento=2026-11-21"),
+            cookie,
+            None,
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let created: Value = serde_json::from_slice(&to_bytes(created.into_body(), 65536).await?)?;
     let entry_id = created["id"].as_str().unwrap();
     assert_eq!(
@@ -467,6 +633,570 @@ async fn exercitar_seguranca_folha(
     let audited: i64 = query_scalar("SELECT count(*) FROM audit_logs WHERE actor=$1 AND action='Lançamento fictício de folha cancelado'")
         .bind(user).fetch_one(pool).await?;
     assert_eq!(audited, 1);
+    let close =
+        json!({"funcionario_id":own,"pagamento":"2026-12-05","idempotencia":Uuid::new_v4()});
+    let (first, second) = tokio::join!(
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos",
+            cookie,
+            Some(close.clone()),
+            origin
+        ),
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos",
+            cookie,
+            Some(close.clone()),
+            origin
+        )
+    );
+    assert_eq!(first.status(), StatusCode::CREATED);
+    assert_eq!(second.status(), StatusCode::CREATED);
+    let saved = chamada(
+        api,
+        &format!("/api/mock/folha/fechamentos?funcionario_id={own}&pagamento=2026-12-05"),
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&to_bytes(saved.into_body(), 65536).await?)?;
+    assert_eq!(saved["total"], "150400");
+    let payment =
+        json!({"funcionario_id":own,"pagamento":"2026-12-05","idempotencia":Uuid::new_v4()});
+    let (first, second) = tokio::join!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos",
+            cookie,
+            Some(payment.clone()),
+            origin
+        ),
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos",
+            cookie,
+            Some(payment.clone()),
+            origin
+        )
+    );
+    assert_eq!(first.status(), StatusCode::CREATED);
+    assert_eq!(second.status(), StatusCode::CREATED);
+    let result: Value = serde_json::from_slice(&to_bytes(first.into_body(), 65536).await?)?;
+    assert_eq!(result["valor_centavos"], "150400");
+    assert_eq!(result["situacao"], "AGUARDANDO_APROVACAO");
+    assert_eq!(result["envio_bancario"], false);
+    assert_eq!(result["agendamento_bancario"], false);
+    let duplicate_payment =
+        json!({"funcionario_id":own,"pagamento":"2026-12-05","idempotencia":Uuid::new_v4()});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos",
+            cookie,
+            Some(duplicate_payment),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let approval_key = Uuid::new_v4();
+    let mut approval = json!({"id":result["id"],"funcionario_id":own,"pagamento":"2026-12-05","valor_centavos":"150400","chave_idempotencia":approval_key,"codigo_mfa":"000000"});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/simular-liquidacao",
+            cookie,
+            Some(approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/agendar",
+            cookie,
+            Some(approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/aprovar",
+            cookie,
+            Some(approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let approver = Uuid::new_v4();
+    let token = format!("{}{}", approver.simple(), Uuid::new_v4().simple());
+    let email = format!("{approver}@example.invalid");
+    query("INSERT INTO users(id,company_id,email,password_hash) SELECT $1,company_id,$2,'teste' FROM users WHERE id=$3").bind(approver).bind(&email).bind(user).execute(pool).await?;
+    query("INSERT INTO user_roles VALUES($1,'ADMIN')")
+        .bind(approver)
+        .execute(pool)
+        .await?;
+    use sha2::{Digest, Sha256};
+    let foreign_token = format!("{}{}", actor.simple(), Uuid::new_v4().simple());
+    query("INSERT INTO user_roles VALUES($1,'ADMIN')")
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    query("INSERT INTO user_sessions VALUES($1,$2,now()+interval '1 hour')")
+        .bind(Sha256::digest(foreign_token.as_bytes()).to_vec())
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    let foreign_cookie = format!("pj_session={foreign_token}");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/aprovar",
+            &foreign_cookie,
+            Some(approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos",
+            &foreign_cookie,
+            Some(payment.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    query("DELETE FROM user_roles WHERE user_id=$1 AND role='ADMIN'")
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    query("INSERT INTO user_sessions VALUES($1,$2,now()+interval '1 hour')")
+        .bind(Sha256::digest(token.as_bytes()).to_vec())
+        .bind(approver)
+        .execute(pool)
+        .await?;
+    let secret = [12u8; 20];
+    let encrypted =
+        crate::mfa::encrypt(&[0; 32], &secret).map_err(|_| anyhow::anyhow!("cifra MFA"))?;
+    query("INSERT INTO user_mfa_credentials(company_id,user_id,encrypted_secret,enabled_at) SELECT company_id,id,$2,now() FROM users WHERE id=$1").bind(approver).bind(encrypted).execute(pool).await?;
+    let generator = totp_rs::Builder::new()
+        .with_secret(secret.to_vec())
+        .with_account_name(email)
+        .build()?;
+    let approver_cookie = format!("pj_session={token}");
+    approval["codigo_mfa"] = json!("invalido");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/aprovar",
+            &approver_cookie,
+            Some(approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    approval["codigo_mfa"] = json!(generator.generate_current().to_string());
+    let approved = chamada(
+        api,
+        "/api/mock/folha/pagamentos/aprovar",
+        &approver_cookie,
+        Some(approval.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    let approved: Value = serde_json::from_slice(&to_bytes(approved.into_body(), 65536).await?)?;
+    assert_eq!(approved["situacao"], "APROVADO_MOCK");
+    assert_eq!(approved["envio_bancario"], false);
+    let creator_secret = [13u8; 20];
+    let creator_cipher =
+        crate::mfa::encrypt(&[0; 32], &creator_secret).map_err(|_| anyhow::anyhow!("cifra MFA"))?;
+    query("INSERT INTO user_mfa_credentials(company_id,user_id,encrypted_secret,enabled_at) SELECT company_id,id,$2,now() FROM users WHERE id=$1").bind(user).bind(creator_cipher).execute(pool).await?;
+    let creator_totp = totp_rs::Builder::new()
+        .with_secret(creator_secret.to_vec())
+        .with_account_name("ficticio@example.invalid".to_owned())
+        .build()?;
+    let schedule = json!({"id":result["id"],"funcionario_id":own,"pagamento":"2026-12-05","valor_centavos":"150400","chave_idempotencia":Uuid::new_v4(),"codigo_mfa":creator_totp.generate_current().to_string()});
+    let scheduled = chamada(
+        api,
+        "/api/mock/folha/pagamentos/agendar",
+        cookie,
+        Some(schedule.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(scheduled.status(), StatusCode::OK);
+    let scheduled: Value = serde_json::from_slice(&to_bytes(scheduled.into_body(), 65536).await?)?;
+    assert_eq!(scheduled["situacao"], "AGENDADO_MOCK");
+    assert_eq!(scheduled["agendamento_bancario"], false);
+    let simulator = Uuid::new_v4();
+    let sim_token = format!("{}{}", simulator.simple(), Uuid::new_v4().simple());
+    let sim_email = format!("{simulator}@example.invalid");
+    query("INSERT INTO users(id,company_id,email,password_hash) SELECT $1,company_id,$2,'teste' FROM users WHERE id=$3").bind(simulator).bind(&sim_email).bind(user).execute(pool).await?;
+    query("INSERT INTO user_roles VALUES($1,'ADMIN')")
+        .bind(simulator)
+        .execute(pool)
+        .await?;
+    query("INSERT INTO user_sessions VALUES($1,$2,now()+interval '1 hour')")
+        .bind(Sha256::digest(sim_token.as_bytes()).to_vec())
+        .bind(simulator)
+        .execute(pool)
+        .await?;
+    let sim_secret = [14u8; 20];
+    let sim_cipher =
+        crate::mfa::encrypt(&[0; 32], &sim_secret).map_err(|_| anyhow::anyhow!("cifra MFA"))?;
+    query("INSERT INTO user_mfa_credentials(company_id,user_id,encrypted_secret,enabled_at) SELECT company_id,id,$2,now() FROM users WHERE id=$1").bind(simulator).bind(sim_cipher).execute(pool).await?;
+    let sim_totp = totp_rs::Builder::new()
+        .with_secret(sim_secret.to_vec())
+        .with_account_name(sim_email)
+        .build()?;
+    let sim_cookie = format!("pj_session={sim_token}");
+    let settlement = json!({"id":result["id"],"funcionario_id":own,"pagamento":"2026-12-05","valor_centavos":"150400","chave_idempotencia":Uuid::new_v4(),"codigo_mfa":sim_totp.generate_current().to_string()});
+    let mut invalid_settlement = settlement.clone();
+    invalid_settlement["codigo_mfa"] = json!("invalido");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/simular-liquidacao",
+            &sim_cookie,
+            Some(invalid_settlement),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let settled = chamada(
+        api,
+        "/api/mock/folha/pagamentos/simular-liquidacao",
+        &sim_cookie,
+        Some(settlement.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(settled.status(), StatusCode::OK);
+    let settled: Value = serde_json::from_slice(&to_bytes(settled.into_body(), 65536).await?)?;
+    assert_eq!(settled["situacao"], "LIQUIDADO_MOCK");
+    assert_eq!(settled["envio_bancario"], false);
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/simular-liquidacao",
+            &sim_cookie,
+            Some(settlement),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    for (path, actor_cookie, body) in [
+        ("/api/mock/folha/pagamentos/agendar", cookie, schedule),
+        (
+            "/api/mock/folha/pagamentos/aprovar",
+            approver_cookie.as_str(),
+            approval,
+        ),
+    ] {
+        let response = chamada(api, path, actor_cookie, Some(body), origin).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let result: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert_eq!(result["situacao"], "LIQUIDADO_MOCK");
+    }
+    let locked_entry: Uuid = query_scalar("SELECT id FROM mock_payroll_entries WHERE company_id=(SELECT company_id FROM users WHERE id=$1) AND employee_id=$2 AND occurred_on='2026-12-05'")
+        .bind(user).bind(own).fetch_one(pool).await?;
+    assert_eq!(
+        chamada(
+            api,
+            &format!("/api/mock/folha/lancamentos/{locked_entry}/cancelar"),
+            cookie,
+            Some(json!({"idempotencia":Uuid::new_v4()})),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let race_close =
+        json!({"funcionario_id":own,"pagamento":"2026-12-20","idempotencia":Uuid::new_v4()});
+    let race_entry = json!({"funcionario_id":own,"tipo":"PRODUCAO","data":"2026-12-20","valor_centavos":"10","idempotencia":Uuid::new_v4()});
+    let (closed, entry) = tokio::join!(
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos",
+            cookie,
+            Some(race_close),
+            origin
+        ),
+        chamada(
+            api,
+            "/api/mock/folha/lancamentos",
+            cookie,
+            Some(race_entry),
+            origin
+        )
+    );
+    assert_eq!(closed.status(), StatusCode::CREATED);
+    let entry_status = entry.status();
+    assert!(matches!(
+        entry_status,
+        StatusCode::CREATED | StatusCode::CONFLICT
+    ));
+    let snapshot: Value = serde_json::from_slice(&to_bytes(closed.into_body(), 65536).await?)?;
+    assert_eq!(
+        snapshot["producao"],
+        if entry_status == StatusCode::CREATED {
+            "910"
+        } else {
+            "900"
+        }
+    );
+    let late = json!({"funcionario_id":own,"tipo":"PRODUCAO","data":"2026-12-05","valor_centavos":"10","idempotencia":Uuid::new_v4()});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/lancamentos",
+            cookie,
+            Some(late),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let again =
+        json!({"funcionario_id":own,"pagamento":"2026-12-05","idempotencia":Uuid::new_v4()});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos",
+            cookie,
+            Some(again),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let report = chamada(
+        api,
+        "/api/mock/folha/relatorio?pagamento=2026-12-05",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    let report: Value = serde_json::from_slice(&to_bytes(report.into_body(), 65536).await?)?;
+    assert_eq!(report[0]["situacao"], "LIQUIDADO_MOCK");
+    assert_eq!(report[0]["total_centavos"], "150400");
+    let create_input =
+        json!({"nome":"Nome original","salario_centavos":"300000","idempotencia":Uuid::new_v4()});
+    let employee_response = chamada(
+        api,
+        "/api/mock/folha/funcionarios",
+        cookie,
+        Some(create_input.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(employee_response.status(), StatusCode::CREATED);
+    let created_employee: Value =
+        serde_json::from_slice(&to_bytes(employee_response.into_body(), 65536).await?)?;
+    let edit_path = format!(
+        "/api/mock/folha/funcionarios/{}/editar",
+        created_employee["id"].as_str().unwrap()
+    );
+    let edit_input = json!({"nome_anterior":"Nome original","nome":"Nome corrigido","idempotencia":Uuid::new_v4()});
+    let (first, second) = tokio::join!(
+        chamada(api, &edit_path, cookie, Some(edit_input.clone()), origin),
+        chamada(api, &edit_path, cookie, Some(edit_input.clone()), origin)
+    );
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    let repeat = chamada(
+        api,
+        "/api/mock/folha/funcionarios",
+        cookie,
+        Some(create_input),
+        origin,
+    )
+    .await;
+    assert_eq!(repeat.status(), StatusCode::CREATED);
+    let repeat: Value = serde_json::from_slice(&to_bytes(repeat.into_body(), 65536).await?)?;
+    assert_eq!(repeat["nome"], "Nome corrigido");
+    let conflict =
+        json!({"nome_anterior":"Nome original","nome":"Outro nome","idempotencia":Uuid::new_v4()});
+    assert_eq!(
+        chamada(api, &edit_path, cookie, Some(conflict), origin)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        chamada(
+            api,
+            &format!("/api/mock/folha/funcionarios/{employee}/editar"),
+            cookie,
+            Some(edit_input),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    let bulk = json!({"pagamento":"2026-12-20","idempotencia":Uuid::new_v4()});
+    let (first, second) = tokio::join!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/preparar-lote",
+            cookie,
+            Some(bulk.clone()),
+            origin
+        ),
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/preparar-lote",
+            cookie,
+            Some(bulk.clone()),
+            origin
+        )
+    );
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    let first: Value = serde_json::from_slice(&to_bytes(first.into_body(), 65536).await?)?;
+    let second: Value = serde_json::from_slice(&to_bytes(second.into_body(), 65536).await?)?;
+    assert_eq!(first, json!({"criados":1,"ignorados":1}));
+    assert_eq!(first, second);
+    let bulk_conflict = json!({"pagamento":"2026-12-05","idempotencia":bulk["idempotencia"]});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/pagamentos/preparar-lote",
+            cookie,
+            Some(bulk_conflict),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let again = json!({"pagamento":"2026-12-20","idempotencia":Uuid::new_v4()});
+    let again = chamada(
+        api,
+        "/api/mock/folha/pagamentos/preparar-lote",
+        cookie,
+        Some(again),
+        origin,
+    )
+    .await;
+    assert_eq!(again.status(), StatusCode::OK);
+    let again: Value = serde_json::from_slice(&to_bytes(again.into_body(), 65536).await?)?;
+    assert_eq!(again, json!({"criados":0,"ignorados":2}));
+    let report = chamada(
+        api,
+        "/api/mock/folha/relatorio?pagamento=2026-12-20",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    let report_bytes = to_bytes(report.into_body(), 65536).await?;
+    let old_hash = hex::encode(Sha256::digest(&report_bytes));
+    let batch_key = Uuid::new_v4();
+    let other_employee = created_employee["id"].as_str().unwrap();
+    let extra = json!({"funcionario_id":other_employee,"tipo":"PRODUCAO","data":"2026-12-20","valor_centavos":"11","idempotencia":Uuid::new_v4()});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/lancamentos",
+            cookie,
+            Some(extra),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let stale = json!({"pagamento":"2026-12-20","idempotencia":batch_key,"revisao":old_hash});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos/lote",
+            cookie,
+            Some(stale),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let report = chamada(
+        api,
+        "/api/mock/folha/relatorio?pagamento=2026-12-20",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    let report_bytes = to_bytes(report.into_body(), 65536).await?;
+    let hash = hex::encode(Sha256::digest(&report_bytes));
+    let bulk_close = json!({"pagamento":"2026-12-20","idempotencia":batch_key,"revisao":hash});
+    let (first, second) = tokio::join!(
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos/lote",
+            cookie,
+            Some(bulk_close.clone()),
+            origin
+        ),
+        chamada(
+            api,
+            "/api/mock/folha/fechamentos/lote",
+            cookie,
+            Some(bulk_close.clone()),
+            origin
+        )
+    );
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    let first: Value = serde_json::from_slice(&to_bytes(first.into_body(), 65536).await?)?;
+    let second: Value = serde_json::from_slice(&to_bytes(second.into_body(), 65536).await?)?;
+    assert_eq!(first, json!({"criados":1,"ignorados":1}));
+    assert_eq!(first, second);
+    let other_closure = chamada(
+        api,
+        &format!(
+            "/api/mock/folha/fechamentos?funcionario_id={other_employee}&pagamento=2026-12-20"
+        ),
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    let other_closure: Value =
+        serde_json::from_slice(&to_bytes(other_closure.into_body(), 65536).await?)?;
+    assert_eq!(other_closure["total"], "150011");
     query("DELETE FROM user_roles WHERE user_id=$1 AND role='ADMIN'")
         .bind(user)
         .execute(pool)

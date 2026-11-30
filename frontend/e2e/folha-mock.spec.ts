@@ -9,10 +9,10 @@ test("simula quinzena sem gravar funcionários ou enviar pagamentos", async ({ p
   await page.getByLabel("Data do pagamento").fill("2026-12-05");
   await page.getByLabel("Data", { exact: true }).fill("2026-12-05");
   await page.getByRole("button", { name: "Adicionar à simulação" }).click();
-  await expect(page.getByText("R$ 100,00")).toBeVisible();
-  await expect(page.getByText("R$ 1.400,00")).toBeVisible();
+  await expect(page.locator(".folha-summary-lines").getByText("R$ 100,00")).toBeVisible();
+  await expect(page.locator(".folha-total").getByText("R$ 1.400,00")).toBeVisible();
   await page.getByRole("button", { name: "Remover" }).click();
-  await expect(page.getByText("R$ 1.500,00")).toHaveCount(2);
+  await expect(page.locator(".folha-total").getByText("R$ 1.500,00")).toBeVisible();
 });
 
 test("persiste funcionário e lançamento fictícios na empresa", async ({ page }) => {
@@ -22,6 +22,7 @@ test("persiste funcionário e lançamento fictícios na empresa", async ({ page 
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.getByRole("button", { name: "Folha MOCK" }).click();
   const nome = `Funcionário de teste ${Date.now()}`;
+  await page.getByText("Cadastrar funcionário fictício", { exact: true }).first().click();
   await page.getByLabel("Nome fictício").fill(nome);
   await page.getByLabel("Salário mensal fictício (R$)").fill("3000,00");
   await page.getByRole("button", { name: "Cadastrar funcionário fictício" }).click();
@@ -29,12 +30,12 @@ test("persiste funcionário e lançamento fictícios na empresa", async ({ page 
   await page.getByLabel("Data do pagamento").fill("2026-12-05");
   await page.getByLabel("Data", { exact: true }).fill("2026-12-05");
   await page.getByRole("button", { name: "Salvar lançamento fictício" }).click();
-  await expect(page.getByText("R$ 1.400,00")).toBeVisible();
+  await expect(page.locator(".folha-total").getByText("R$ 1.400,00")).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "Folha MOCK" }).click();
   await page.getByRole("combobox", { name: "Funcionário", exact: true }).selectOption({ label: nome });
   await page.getByLabel("Data do pagamento").fill("2026-12-05");
-  await expect(page.getByText("R$ 1.400,00")).toBeVisible();
+  await expect(page.locator(".folha-total").getByText("R$ 1.400,00")).toBeVisible();
 });
 
 test("repetição idempotente não duplica funcionário e rejeita dados diferentes", async ({ page, browser }) => {

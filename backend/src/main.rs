@@ -279,6 +279,40 @@ fn router(app: App) -> Router {
                 "/api/mock/folha/salarios",
                 get(folha_mock::salary_changes).post(folha_mock::create_salary_change),
             )
+            .route("/api/mock/folha/previa", get(folha_mock::preview))
+            .route("/api/mock/folha/relatorio", get(folha_mock::report))
+            .route(
+                "/api/mock/folha/funcionarios/{id}/editar",
+                post(folha_mock::rename_employee),
+            )
+            .route(
+                "/api/mock/folha/fechamentos",
+                get(folha_mock::get_closure).post(folha_mock::close_period),
+            )
+            .route(
+                "/api/mock/folha/fechamentos/lote",
+                post(folha_mock::close_bulk_periods),
+            )
+            .route(
+                "/api/mock/folha/pagamentos",
+                get(folha_mock::get_payroll_payment).post(folha_mock::create_payroll_payment),
+            )
+            .route(
+                "/api/mock/folha/pagamentos/preparar-lote",
+                post(folha_mock::prepare_bulk_payments),
+            )
+            .route(
+                "/api/mock/folha/pagamentos/aprovar",
+                post(folha_mock::approve_payroll_payment),
+            )
+            .route(
+                "/api/mock/folha/pagamentos/agendar",
+                post(folha_mock::schedule_payroll_payment),
+            )
+            .route(
+                "/api/mock/folha/pagamentos/simular-liquidacao",
+                post(folha_mock::settle_payroll_payment),
+            )
             .route(
                 "/api/mock/folha/lancamentos/{id}/cancelar",
                 post(folha_mock::cancel_entry),

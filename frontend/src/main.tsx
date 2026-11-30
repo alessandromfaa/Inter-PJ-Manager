@@ -200,7 +200,7 @@ function App() {
           {logout.error && (
             <p role="alert">Falha ao encerrar a sessão. Tente novamente.</p>
           )}
-          <div className="pagehead">
+          {view !== "Folha MOCK" && <div className="pagehead">
             <div>
               <span className="eyebrow">PAINEL FINANCEIRO</span>
               <h1>{view}</h1>
@@ -211,7 +211,7 @@ function App() {
                   <CalendarDays size={16} /> {data.data?.source === "MOCK" ? new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(data.data.as_of + "T12:00:00Z")) : "Base demonstrativa"}
                 </span>
               )}
-          </div>
+          </div>}
           {view === "Folha MOCK" && mode.data === "MOCK" ? (
             <FolhaMock key={session.data.id} user={session.data} />
           ) : view === "Contas MOCK" && mode.data === "MOCK" ? (
