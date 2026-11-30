@@ -4,7 +4,7 @@
 
 - Criados fechamento transacional por data e ação na visão de equipe, com confirmação dos valores exibidos, comparação SHA-256 do relatório, bloqueio ordenado por funcionário e preservação das quinzenas já fechadas. Alterações concorrentes retornam conflito; repetição idêntica é idempotente. A etapa não aprova nem envia pagamentos e não há reabertura.
 - Migration 0022 adicionada apenas para bancos de teste; aplicação em produção exige avaliação e autorização específica. O relatório é limitado a 200 funcionários.
-- Teste PostgreSQL direcionado passou para relatório alterado, fechamento concorrente idempotente e preservação de fechamento existente; Clippy, lint, testes unitários do frontend e build passaram. O teste de navegador do fechamento em lote e a verificação completa final seguem pendentes neste registro.
+- Teste PostgreSQL direcionado passou para relatório alterado, fechamento concorrente idempotente e preservação de fechamento existente; Clippy, lint, testes unitários do frontend e build passaram. Após o commit `d29bee5` já enviado a `origin/main`, Playwright passou em 5 cenários E2E isolados: interface/acessibilidade, 3 cenários MOCK e relatório/edição/impressão. O frontend foi reconstruído e o teste usou dados sintéticos; nenhuma homologação bancária foi feita.
 
 ## Folha MOCK — painel de equipe e relatório
 
