@@ -51,9 +51,19 @@ jobs:
             docker compose -p inter-pj-manager-e2e -f compose.yml -f compose.e2e.yml up -d --build
       - name: Verificar prontidão da pilha MOCK
         run: curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:18080/ready
-      - name: Executar navegação Playwright
-        run: |
-          export E2E_ORIGIN=http://127.0.0.1:18080
-          export E2E_EMAIL=admin@e2e.local
-          export E2E_PASSWORD="$(cat secrets/e2e/admin)"
-          cd frontend && npm run e2e
+      - name: Playwright acessibilidade
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/acessibilidade.spec.ts
+      - name: Playwright emissão Pix MOCK
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/emissao-pix.spec.ts
+      - name: Playwright folha
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/folha-documentos-fluxo.spec.ts e2e/folha-fluxo.spec.ts e2e/folha-interface.spec.ts e2e/folha-mock.spec.ts e2e/folha-relatorio.spec.ts
+      - name: Playwright leitura
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/leitura.spec.ts
+      - name: Playwright painel
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/painel.spec.ts
+      - name: Playwright Pix Automático MOCK
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/pix-automatico.spec.ts
+      - name: Playwright recebimentos
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/recebimentos.spec.ts
+      - name: Playwright recibos
+        run: sh infrastructure/scripts/e2e-ci.sh e2e/recibo-producao.spec.ts
