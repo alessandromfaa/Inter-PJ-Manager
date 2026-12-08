@@ -24,6 +24,10 @@ test("sessão, navegação, filtros e revogação", async ({ page }) => {
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
+  await page.addStyleTag({ content: ".stat strong { font-size: 2rem; }" });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
   await page.getByRole("button", { name: "Ver extrato" }).click();
   await page.getByLabel("Buscar movimentação").fill("Horizonte");
   await expect(
