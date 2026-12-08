@@ -38,7 +38,7 @@ jobs:
           npm run build
           npm audit
           npx playwright install --with-deps chromium
-      - name: Validar Compose e navegação
+      - name: Iniciar pilha MOCK isolada
         run: |
           umask 077
           mkdir -p secrets/e2e
@@ -49,7 +49,10 @@ jobs:
           chmod 700 secrets/e2e && chmod 444 secrets/e2e/*
           APP_BIND_ADDRESS=127.0.0.1 APP_PORT=18080 APP_ORIGIN=http://127.0.0.1:18080 \
             docker compose -p inter-pj-manager-e2e -f compose.yml -f compose.e2e.yml up -d --build
-          curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:18080/ready
+      - name: Verificar prontidão da pilha MOCK
+        run: curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:18080/ready
+      - name: Executar navegação Playwright
+        run: |
           export E2E_ORIGIN=http://127.0.0.1:18080
           export E2E_EMAIL=admin@e2e.local
           export E2E_PASSWORD="$(cat secrets/e2e/admin)"

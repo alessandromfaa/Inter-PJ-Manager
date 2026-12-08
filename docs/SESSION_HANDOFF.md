@@ -1,5 +1,11 @@
 # Continuidade da sessão
 
+## Publicação e verificação automática
+
+- Código publicado e implantado localmente após backup validado; todas as migrations do checkout já estavam aplicadas e tinham checksums correspondentes. Serviços e acessos ficaram saudáveis; escritas bancárias e pagamentos reais permaneceram desativados. Arquivos pessoais e cópias operacionais privadas ficaram fora do Git.
+- Auditorias Rust e npm passaram após atualização dos lockfiles. Testes Rust com PostgreSQL descartável: 29 passaram, um ignorado por exigir flags separadas, além de dois testes de modos; Clippy, lint, oito Vitest, build e 19 cenários de navegador em MOCK passaram (17 na suíte principal e dois de MFA em execuções separadas).
+- A primeira execução do GitHub Actions falhou na etapa combinada de Compose e navegação; backend e frontend passaram. O log detalhado exige autenticação indisponível nesta sessão. Uma pilha MOCK nova reproduziu a etapa com sucesso, inclusive com o Chromium do Playwright. O workflow foi dividido em etapas de inicialização, prontidão e navegação para permitir diagnóstico preciso, sem relaxar as verificações.
+
 ## Recibos e cadastro de funcionários
 
 - Implementados recibo simples de 13º, cadastro de funcionários com solicitações auditadas, MFA e aprovação independente, perfil restrito sem permissões de Pix e sugestões de nomes sujeitas a conferência. O recibo é gerado para impressão sem registro de pagamento. As alterações foram implantadas localmente; documentação operacional específica da instalação permanece privada.
