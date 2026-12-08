@@ -21,9 +21,9 @@ test("sessão, navegação, filtros e revogação", async ({ page }) => {
   await page.getByRole("button", { name: "Alternar tema" }).click();
   await expect(page.locator(".shell")).toHaveClass(/dark/);
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
   await page.getByRole("button", { name: "Ver extrato" }).click();
   await page.getByLabel("Buscar movimentação").fill("Horizonte");
   await expect(

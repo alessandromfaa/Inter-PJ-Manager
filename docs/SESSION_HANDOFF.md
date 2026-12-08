@@ -7,6 +7,7 @@
 - A primeira execução do GitHub Actions falhou na etapa combinada de Compose e navegação; backend e frontend passaram. O log detalhado exige autenticação indisponível nesta sessão. Uma pilha MOCK nova reproduziu a etapa com sucesso, inclusive com o Chromium do Playwright. O workflow foi dividido em etapas de inicialização, prontidão e navegação para permitir diagnóstico preciso, sem relaxar as verificações.
 - Uma segunda execução confirmou inicialização e prontidão e falhou na navegação. Os cenários foram agrupados por etapa para localizar a falha; a cobertura dos 12 arquivos foi conferida, e o script compartilhado foi validado com um cenário em MOCK. A próxima execução do GitHub deve indicar o grupo afetado.
 - A execução seguinte isolou a falha em `painel.spec.ts`; os grupos anteriores passaram. O teste passou localmente. Foi habilitado o reporter de anotações do Playwright no GitHub para expor o erro específico sem depender do acesso aos logs privados.
+- A anotação identificou largura de 419 px logo após redimensionar a janela para 390 px. O gráfico responsivo atualiza suas dimensões de forma assíncrona; o teste passou a aguardar a largura esperada com `expect.poll`, preservando a exigência de que não haja rolagem horizontal. A confirmação depende da próxima execução remota.
 
 ## Recibos e cadastro de funcionários
 
