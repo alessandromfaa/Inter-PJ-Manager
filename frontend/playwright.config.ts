@@ -9,6 +9,7 @@ if (process.env.E2E_EMAIL !== "admin@e2e.local" || !process.env.E2E_PASSWORD)
 export default defineConfig({
   testDir: "./e2e",
   workers: 1,
+  reporter: process.env.GITHUB_ACTIONS ? [["list"], ["github"]] : "list",
   use: {
     baseURL: origin,
     launchOptions: { executablePath: process.env.CHROME_PATH },
