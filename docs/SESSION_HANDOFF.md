@@ -1,5 +1,15 @@
 # Continuidade da sessão
 
+## Ponto de partida para a próxima sessão — 08/12/2026
+
+- Estado confirmado: `main` em `6e89772` foi enviado ao GitHub; CI completo passou (execução 48072929327). Produção local respondeu `ok` em `https://127.0.0.1:8443/ready`; frontend `inter-pj-manager-web:git-6e89772` e API `inter-pj-manager-api:git-d2c2324`. A mudança posterior ao commit da API foi apenas no frontend e nos testes/documentação. Migrations já aplicadas foram conferidas por checksum na publicação anterior; houve backup validado antes dela. Escritas bancárias e pagamentos reais estavam desativados.
+- Entregue: nomes completos dos funcionários conferidos pelo proprietário, recibo de 13º sem a frase final (linha de identificação mantida), cadastro/edição e solicitação com aprovação independente. O administrador designado aprova; o usuário restrito solicita alterações e não pode fazer Pix.
+- Verificações: testes de backend com PostgreSQL descartável, frontend, auditorias e navegador em MOCK passaram; dois cenários que exigem contas extras foram testados separadamente. Não houve homologação bancária ou pagamento real. O último teste de painel no GitHub passou após ajuste responsivo.
+- Próximos passos sugeridos, sujeitos à prioridade do proprietário: (1) ativar MFA individual e confirmar o fluxo de cadastro e aprovação; (2) revisar rotina de backup, cópia externa cifrada, alertas e ensaio de restauração em ambiente isolado; (3) se houver interesse em pagamentos reais ou Pix Automático, verificar contrato e escopos atuais do Inter e planejar homologação antes de qualquer habilitação. O proprietário informou que encontrou a movimentação anteriormente procurada no extrato; investigação encerrada.
+- Consulta somente leitura posterior confirmou ambos os usuários ativos com perfis e responsáveis corretos, 10 funcionários ativos, nenhuma solicitação pendente e MFA desativado para ambos. Cada pessoa deve habilitar seu próprio autenticador na tela de cadastro de funcionários antes de executar o fluxo de solicitação e aprovação; não foi feita alteração de dados nem teste desse fluxo em produção.
+- Verificação de 08/12: timer diário ativo e habilitado; execução das 03:14 concluiu com sucesso. Backup local posterior das 08:28 teve SHA-256 conferido com o manifesto; não foi feito ensaio de restauração nesta verificação. Disco com 53% de uso. A rotina diária não atende à meta proposta de RPO de 1 hora; cópia externa cifrada, alertas, retenção e recuperação atual ensaiada continuam pendentes.
+- Os arquivos de funcionários, credenciais e documentação operacional específica permanecem privados e fora do Git. Antes de alterar produção, conferir estado atual, permissões e efeitos; não usar registros históricos abaixo como autorização nem como retrato atual. Em particular, referências anteriores a migrations pendentes refletem fases passadas e não contradizem a conferência de publicação acima.
+
 ## Publicação e verificação automática
 
 - Código publicado e implantado localmente após backup validado; todas as migrations do checkout já estavam aplicadas e tinham checksums correspondentes. Serviços e acessos ficaram saudáveis; escritas bancárias e pagamentos reais permaneceram desativados. Arquivos pessoais e cópias operacionais privadas ficaram fora do Git.
@@ -7,7 +17,7 @@
 - A primeira execução do GitHub Actions falhou na etapa combinada de Compose e navegação; backend e frontend passaram. O log detalhado exige autenticação indisponível nesta sessão. Uma pilha MOCK nova reproduziu a etapa com sucesso, inclusive com o Chromium do Playwright. O workflow foi dividido em etapas de inicialização, prontidão e navegação para permitir diagnóstico preciso, sem relaxar as verificações.
 - Uma segunda execução confirmou inicialização e prontidão e falhou na navegação. Os cenários foram agrupados por etapa para localizar a falha; a cobertura dos 12 arquivos foi conferida, e o script compartilhado foi validado com um cenário em MOCK. A próxima execução do GitHub deve indicar o grupo afetado.
 - A execução seguinte isolou a falha em `painel.spec.ts`; os grupos anteriores passaram. O teste passou localmente. Foi habilitado o reporter de anotações do Playwright no GitHub para expor o erro específico sem depender do acesso aos logs privados.
-- A anotação identificou largura de 419 px em janela de 390 px; a largura persistiu mesmo após aguardar, descartando a hipótese de mero atraso do gráfico. As colunas dos cartões foram ajustadas para permitir redução e quebra de valores grandes, com cenário adicional de fonte maior. Confirmar no GitHub se era a causa específica.
+- A anotação identificou largura de 419 px em janela de 390 px; a largura persistiu mesmo após aguardar. As colunas dos cartões foram ajustadas para permitir redução e quebra de valores grandes, com cenário adicional de fonte maior; a execução seguinte passou no GitHub e o frontend foi publicado.
 
 ## Recibos e cadastro de funcionários
 
