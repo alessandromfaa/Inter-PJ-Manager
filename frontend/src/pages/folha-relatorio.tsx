@@ -9,7 +9,7 @@ type Item = { funcionario_id: string; nome: string; faltas_injustificadas: numbe
 type Impressao = { itens: Item[]; pagamento: string; gerado: string };
 const situacoes: Record<string, string> = { PREVIA: "Prévia", FECHADA: "Fechada", AGUARDANDO_APROVACAO: "Aguardando aprovação", APROVADO_MOCK: "Aprovado MOCK", AGENDADO_MOCK: "Agendado MOCK", LIQUIDADO_MOCK: "Liquidação simulada" };
 const dataBr = (data: string) => data.split("-").reverse().join("/");
-function periodo(pagamento: string) {
+export function periodo(pagamento: string) {
   const [ano, mes, dia] = pagamento.split("-").map(Number);
   if (dia === 20) return `06/${String(mes).padStart(2, "0")}/${ano} a ${dataBr(pagamento)}`;
   const mesAnterior = mes === 1 ? 12 : mes - 1;
@@ -58,7 +58,7 @@ export function FolhaRelatorio({ companyId, pagamento, alterarData, habilitado, 
       const atualizado = await relatorio.refetch();
       if (atualizado.isError || !atualizado.data) return;
       flushSync(() => setImpressao({ itens: atualizado.data, pagamento, gerado: new Date().toLocaleString("pt-BR") }));
-      const limpar = () => document.body.classList.remove("imprimindo-folha");
+      const limpar = () => { document.body.classList.remove("imprimindo-folha"); setImpressao(null); };
       document.body.classList.add("imprimindo-folha");
       window.addEventListener("afterprint", limpar, { once: true });
       try { window.print(); } catch (error) { limpar(); window.removeEventListener("afterprint", limpar); throw error; }

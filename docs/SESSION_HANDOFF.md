@@ -1,5 +1,16 @@
 # Continuidade da sessão
 
+## Recibos e cadastro de funcionários
+
+- Implementados recibo simples de 13º, cadastro de funcionários com solicitações auditadas, MFA e aprovação independente, perfil restrito sem permissões de Pix e sugestões de nomes sujeitas a conferência. O recibo é gerado para impressão sem registro de pagamento. As alterações foram implantadas localmente; documentação operacional específica da instalação permanece privada.
+- Verificados backend em PostgreSQL descartável, frontend, perfis, autenticação, isolamento entre empresas, impressão e acesso local. A sincronização de saldo e extrato foi corrigida para aceitar o formato de data e hora observado na resposta do Inter. A identificação de uma operação relatada como ausente ainda depende de dados adicionais para comparação.
+- Na preparação da publicação, as auditorias identificaram vulnerabilidades em dependências; os lockfiles foram atualizados para versões corrigidas. Arquivos de funcionários e cópias operacionais privadas permanecem fora do repositório público.
+- Verificações finais da versão: 29 testes Rust passaram, um permaneceu ignorado por requerer flags separadas, e dois testes de modos passaram; Clippy, formatação, oito Vitest, lint, build e auditorias Rust/npm passaram. Na pilha E2E isolada, 17 cenários passaram e dois cenários inicialmente ignorados foram executados separadamente com contas sintéticas e MFA, ambos com sucesso.
+
+## Folha MOCK
+
+- Implementados ajustes manuais, documentos, correção de rascunho e impressão, com testes de backend e cenários de navegação isolados. As migrations 0023–0028 exigem avaliação e autorização antes de aplicação em qualquer instalação de produção.
+
 ## Folha MOCK — fechamento em lote
 
 - Criados fechamento transacional por data e ação na visão de equipe, com confirmação dos valores exibidos, comparação SHA-256 do relatório, bloqueio ordenado por funcionário e preservação das quinzenas já fechadas. Alterações concorrentes retornam conflito; repetição idêntica é idempotente. A etapa não aprova nem envia pagamentos e não há reabertura.
@@ -142,7 +153,7 @@ O proprietário pediu continuidade mais ágil, sem refazer etapas concluídas. N
 - Cópia isolada de arquivos versionados e alterações atuais em `.tools/clean-install-check` iniciou com `iniciar.sh` no projeto `inter-pj-clean-check`, porta loopback 18081 e MOCK: prontidão OK, 10 migrations sem falha, uma empresa, login inicial e sessão OK. Pilha parada preservando volume e arquivos sintéticos; nenhuma instalação de produção foi iniciada. Não é clone da main remota e não valida HTTPS, credenciais reais ou homologação.
 
 - Em 25/11/2026, após autorização específica, aplicadas ao PostgreSQL local de produção do projeto `inter-pj-manager` as migrations 6, 7, 9, 10 e 11 pela imagem candidata ensaiada. Conferido: versões 1–7, 9, 10 e 11 registradas, nenhuma falha e uma empresa. Foi feito backup imediatamente antes, com SHA-256 e permissões 600 conferidos; não houve restauração sobre produção.
-- Inicialmente a URL HTTPS local retornava 502: o proxy apontava para 127.0.0.1:8080 enquanto o frontend existente publica em 172.17.154.31:8080. A pedido do proprietário, ajustado `.tools/local-tls/nginx.conf` para o frontend existente, validado `nginx -t` e recarregado; `https://127.0.0.1:8443/ready` retornou 200. Arquivo local ignorado pelo Git; o endereço de destino é específico desta máquina.
+- Inicialmente a URL HTTPS local retornava 502: o proxy apontava para 127.0.0.1:8080 enquanto o frontend existente publica em ENDERECO_LOCAL_ANTERIOR:8080. A pedido do proprietário, ajustado `.tools/local-tls/nginx.conf` para o frontend existente, validado `nginx -t` e recarregado; `https://127.0.0.1:8443/ready` retornou 200. Arquivo local ignorado pelo Git; o endereço de destino é específico desta máquina.
 - Primeira tentativa do comando de migration não iniciou porque `secrets/mfa_key` não existe nesta instalação; o overlay temporário foi ajustado para montar apenas `db_app`, suficiente para `migrate`. A API existente não foi substituída nem reiniciada. A nova versão da API ainda exige chave MFA persistente e protegida e validação antes de qualquer implantação; não gerar ou substituir chave sem avaliar dados MFA existentes.
 - Após a operação a API existente mantém `APP_ENV=production`, `INTER_ENV=production`, `ENABLE_BANK_WRITES=false` e `ENABLE_REAL_PAYMENTS=false`; timer de backup ativo. Não houve transação real, deploy de aplicativo, merge ou push.
 
@@ -194,7 +205,7 @@ O proprietário pediu continuidade mais ágil, sem refazer etapas concluídas. N
 
 - Reconstruída a stack `inter-pj-manager-e2e` em MOCK com o código da branch, mantendo o volume PostgreSQL existente. API e frontend saudáveis; `/ready` respondeu `ok` em `http://127.0.0.1:18080`.
 - O primeiro bootstrap recusou a migration 0007 porque o volume E2E já tinha o checksum da versão anteriormente aplicada. Comparação SHA-384 confirmou que o checksum registrado corresponde ao arquivo SQL com uma linha vazia final; esse byte foi preservado para não reescrever histórico de migration. Depois, bootstrap iniciou e SQLx confirmou versões 7, 9 e 10 com `success=true`.
-- A publicação Compose estava vinculada a `172.17.154.31`; tornou-se configurável por `APP_BIND_ADDRESS` e o frontend foi recriado em `127.0.0.1:18080`. Nenhuma porta foi exposta em interface de rede externa. Stack local configurada para leitura de produção não foi alterada.
+- A publicação Compose estava vinculada a `ENDERECO_LOCAL_ANTERIOR`; tornou-se configurável por `APP_BIND_ADDRESS` e o frontend foi recriado em `127.0.0.1:18080`. Nenhuma porta foi exposta em interface de rede externa. Stack local configurada para leitura de produção não foi alterada.
 - A migration 0007 tem uma linha vazia final intencional para manter o checksum do volume E2E existente; `git diff --check` pode sinalizá-la. Não altere nem reformate a migration após aplicação. Segredos e dados sintéticos seguem apenas em `secrets/e2e/` e no volume E2E ignorado pelo Git.
 
 ## Retomada final — MFA e aprovações MOCK — 25/11/2026

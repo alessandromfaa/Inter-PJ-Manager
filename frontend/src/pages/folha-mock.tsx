@@ -1,7 +1,9 @@
 import { useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/button";
-import { FolhaRelatorio } from "./folha-relatorio";
+import { FolhaRelatorio, periodo } from "./folha-relatorio";
+import { FolhaDocumentos } from "./folha-documentos";
 import { CalendarDays, Check, CircleDollarSign, Clock3, FileText, LockKeyhole, Plus, ShieldCheck, UserRound, UsersRound, WalletCards } from "lucide-react";
 import { api, ApiError, brl, type Identity } from "../services/api";
 import { pagamentoDaQuinzena, preverQuinzena, salarioNaData, type LancamentoQuinzena } from "../services/quinzena";
@@ -15,7 +17,7 @@ function centavos(value: string): bigint {
 type Funcionario = { id: string; nome: string; salario_centavos: string };
 type Registro = { id: string; funcionario_id: string; tipo: LancamentoQuinzena["tipo"]; data: string; valor_centavos: string | null; cancelado: boolean };
 type Salario = { funcionario_id: string; vigente_a_partir: string; salario_centavos: string };
-type Previa = { base: string; faltas: string; adiantamentos: string; producao: string; total: string };
+type Previa = { base: string; faltas: string; adiantamentos: string; producao: string; total: string; ajuste: string; justificativa_ajuste: string | null };
 type PagamentoFolha = { id: string; funcionario_id: string; pagamento: string; chave_ficticia: string; valor_centavos: string; situacao: "AGUARDANDO_APROVACAO" | "APROVADO_MOCK" | "AGENDADO_MOCK" | "LIQUIDADO_MOCK"; pode_aprovar: boolean; pode_agendar: boolean; pode_simular_liquidacao: boolean; envio_bancario: boolean; agendamento_bancario: boolean };
 
 export function FolhaMock({ user }: { user: Identity }) {
@@ -26,6 +28,7 @@ export function FolhaMock({ user }: { user: Identity }) {
   const tentativasCancelamento = useRef(new Map<string, string>());
   const tentativaSalario = useRef<{ dados: string; chave: string } | null>(null);
   const tentativaFechamento = useRef<{ dados: string; chave: string } | null>(null);
+  const tentativaAjuste = useRef<{ dados: string; chave: string } | null>(null);
   const tentativaPagamento = useRef<{ dados: string; chave: string } | null>(null);
   const tentativaLiquidacao = useRef<{ id: string; chave: string } | null>(null);
   const tentativaAgendamento = useRef<{ id: string; chave: string } | null>(null);
@@ -45,6 +48,7 @@ export function FolhaMock({ user }: { user: Identity }) {
   const previaServidor = useQuery({ queryKey: ["folha-previa", user.company_id, funcionarioId, pagamento], queryFn: () => api<Previa>(`mock/folha/previa?funcionario_id=${encodeURIComponent(funcionarioId)}&pagamento=${encodeURIComponent(pagamento)}`), enabled: !!funcionarioId && dataValida && user.roles.includes("ADMIN") });
   const fechamento = useQuery({ queryKey: ["folha-fechamento", user.company_id, funcionarioId, pagamento], queryFn: () => api<Previa | null>(`mock/folha/fechamentos?funcionario_id=${encodeURIComponent(funcionarioId)}&pagamento=${encodeURIComponent(pagamento)}`), enabled: !!funcionarioId && dataValida && user.roles.includes("ADMIN") });
   const fechar = useMutation({ mutationFn: (body: { funcionario_id: string; pagamento: string; idempotencia: string }) => api<Previa>("mock/folha/fechamentos", body), onSuccess: async () => { tentativaFechamento.current = null; setErroPagamento(""); await cache.invalidateQueries({ queryKey: ["folha-relatorio", user.company_id] }); await cache.invalidateQueries({ queryKey: ["folha-fechamento", user.company_id, funcionarioId, pagamento] }); }, onError: () => setErroPagamento("Não foi possível fechar a folha. Repita a solicitação ou atualize a página para verificar o resultado.") });
+  const ajustar = useMutation({ mutationFn: (body: { funcionario_id: string; pagamento: string; valor_final_centavos: string | null; justificativa: string; revisao: string; idempotencia: string; codigo_mfa: string }) => api<Previa>("mock/folha/ajustes", body), onSuccess: async () => { tentativaAjuste.current = null; setErroPagamento(""); await Promise.all([cache.invalidateQueries({ queryKey: ["folha-previa", user.company_id] }), cache.invalidateQueries({ queryKey: ["folha-relatorio", user.company_id] })]); }, onError: (error) => setErroPagamento(error instanceof ApiError && error.status === 409 ? "A prévia mudou ou foi fechada. Atualize e confira antes de ajustar." : "Não foi possível salvar o ajuste. Confira seu MFA e tente novamente.") });
   const pagamentoFolha = useQuery({ queryKey: ["folha-pagamento", user.company_id, funcionarioId, pagamento], queryFn: () => api<PagamentoFolha | null>(`mock/folha/pagamentos?funcionario_id=${encodeURIComponent(funcionarioId)}&pagamento=${encodeURIComponent(pagamento)}`), enabled: !!funcionarioId && dataValida && !!fechamento.data && user.roles.includes("ADMIN") });
   const solicitarPagamento = useMutation({ mutationFn: (body: { funcionario_id: string; pagamento: string; idempotencia: string }) => api<PagamentoFolha>("mock/folha/pagamentos", body), onSuccess: async () => { tentativaPagamento.current = null; setErroPagamento(""); await cache.invalidateQueries({ queryKey: ["folha-relatorio", user.company_id] }); await cache.invalidateQueries({ queryKey: ["folha-pagamento", user.company_id, funcionarioId, pagamento] }); }, onError: () => setErroPagamento("Não foi possível preparar o pagamento fictício. Confira o valor e tente novamente.") });
   const aprovarPagamento = useMutation({ mutationFn: (body: { id: string; funcionario_id: string; pagamento: string; valor_centavos: string; chave_idempotencia: string; codigo_mfa: string }) => api<PagamentoFolha>("mock/folha/pagamentos/aprovar", body), onSuccess: async () => { tentativaAprovacao.current = null; setErroPagamento(""); await cache.invalidateQueries({ queryKey: ["folha-relatorio", user.company_id] }); await cache.invalidateQueries({ queryKey: ["folha-pagamento", user.company_id, funcionarioId, pagamento] }); }, onError: () => setErroPagamento("Não foi possível aprovar. Confira seu código MFA e atualize a solicitação antes de tentar novamente.") });
@@ -54,6 +58,8 @@ export function FolhaMock({ user }: { user: Identity }) {
   const [erro, setErro] = useState("");
   const [erroEdicao, setErroEdicao] = useState("");
   const [erroPagamento, setErroPagamento] = useState("");
+  const [impressaoIndividual, setImpressaoIndividual] = useState<{ nome: string; pagamento: string; valores: Previa; fechado: boolean } | null>(null);
+  const [imprimindoIndividual, setImprimindoIndividual] = useState(false);
   const selecionado = funcionarios.data?.find((item) => item.id === funcionarioId);
   const valores = selecionado ? (registros.data ?? []).filter((item) => !item.cancelado).map((item) => ({ tipo: item.tipo, data: item.data, valorCentavos: item.valor_centavos === null ? undefined : BigInt(item.valor_centavos) })) : lancamentos;
   let previa: ReturnType<typeof preverQuinzena> | undefined;
@@ -63,6 +69,43 @@ export function FolhaMock({ user }: { user: Identity }) {
     catch (e) { erroPrevia = e instanceof Error ? e.message : "Não foi possível calcular."; }
   }
   const resultado = selecionado ? (fechamento.isSuccess && fechamento.data ? fechamento.data : previaServidor.isSuccess && !previaServidor.isFetching ? previaServidor.data : undefined) : previa;
+  async function ajustarValor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selecionado || !previaServidor.data || !fechamento.isSuccess || fechamento.data) return;
+    const form = event.currentTarget;
+    const dados = new FormData(form);
+    try {
+      const texto = String(dados.get("valor_final"));
+      const valor = texto ? centavos(texto).toString() : null;
+      const justificativa = String(dados.get("justificativa")).trim();
+      if (!justificativa) throw new Error("Informe a justificativa do ajuste.");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(previaServidor.data)));
+      const revisao = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      const payload = { funcionario_id: selecionado.id, pagamento, valor_final_centavos: valor, justificativa, revisao };
+      const fingerprint = JSON.stringify(payload);
+      if (tentativaAjuste.current?.dados !== fingerprint) tentativaAjuste.current = { dados: fingerprint, chave: crypto.randomUUID() };
+      ajustar.mutate({ ...payload, idempotencia: tentativaAjuste.current.chave, codigo_mfa: String(dados.get("codigo_mfa")) }, { onSettled: () => { const campo = form.elements.namedItem("codigo_mfa"); if (campo instanceof HTMLInputElement) campo.value = ""; } });
+    } catch (e) { setErroPagamento(e instanceof Error ? e.message : "Confira o ajuste."); }
+  }
+  async function imprimirIndividual() {
+    if (!selecionado || !dataValida || imprimindoIndividual) return;
+    setImprimindoIndividual(true);
+    setErroPagamento("");
+    try {
+      const parametros = `funcionario_id=${encodeURIComponent(selecionado.id)}&pagamento=${encodeURIComponent(pagamento)}`;
+      const fechado = await api<Previa | null>(`mock/folha/fechamentos?${parametros}`);
+      const valores = fechado ?? await api<Previa>(`mock/folha/previa?${parametros}`);
+      flushSync(() => setImpressaoIndividual({ nome: selecionado.nome, pagamento, valores, fechado: !!fechado }));
+      document.body.classList.add("imprimindo-folha");
+      const limpar = () => { document.body.classList.remove("imprimindo-folha"); setImpressaoIndividual(null); };
+      window.addEventListener("afterprint", limpar, { once: true });
+      try { window.print(); } catch (error) { limpar(); window.removeEventListener("afterprint", limpar); throw error; }
+    } catch {
+      setErroPagamento("Não foi possível atualizar o demonstrativo para impressão.");
+    } finally {
+      setImprimindoIndividual(false);
+    }
+  }
   function adicionar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -127,7 +170,7 @@ export function FolhaMock({ user }: { user: Identity }) {
     } catch (e) { setErro(e instanceof Error ? e.message : "Confira os dados."); }
   }
   if (!user.roles.includes("ADMIN")) return <p role="alert">Somente administradores podem acessar a folha MOCK.</p>;
-  const trabalhando = editarFuncionario.isPending || criarRegistro.isPending || criarFuncionario.isPending || cancelarRegistro.isPending || alterarSalario.isPending || fechar.isPending || solicitarPagamento.isPending || aprovarPagamento.isPending || agendarPagamento.isPending || liquidarPagamento.isPending;
+  const trabalhando = ajustar.isPending || editarFuncionario.isPending || criarRegistro.isPending || criarFuncionario.isPending || cancelarRegistro.isPending || alterarSalario.isPending || fechar.isPending || solicitarPagamento.isPending || aprovarPagamento.isPending || agendarPagamento.isPending || liquidarPagamento.isPending;
   const etapa = pagamentoFolha.data?.situacao === "LIQUIDADO_MOCK" ? 4 : pagamentoFolha.data?.situacao === "AGENDADO_MOCK" ? 3 : pagamentoFolha.data?.situacao === "APROVADO_MOCK" ? 2 : pagamentoFolha.data ? 1 : fechamento.data ? 0 : -1;
   const dataReferencia = pagamento || new Date().toISOString().slice(0, 10);
   const mesReferencia = dataReferencia.slice(0, 7);
@@ -137,6 +180,7 @@ export function FolhaMock({ user }: { user: Identity }) {
     { titulo: "Produção extra", valor: resultado.producao, tipo: "positivo" },
     { titulo: "Faltas injustificadas", valor: resultado.faltas, tipo: "desconto" },
     { titulo: "Adiantamentos", valor: resultado.adiantamentos, tipo: "desconto" },
+    ...("ajuste" in resultado && resultado.justificativa_ajuste ? [{ titulo: "Ajuste manual", valor: resultado.ajuste, tipo: "base" }] : []),
   ] : [];
   return <div className="folha-page">
     <div className="folha-heading">
@@ -162,6 +206,9 @@ export function FolhaMock({ user }: { user: Identity }) {
           {resultado ? <div className="folha-summary"><div className="folha-summary-lines">{linhas.map((linha) => <div key={linha.titulo}><span>{linha.titulo}</span><strong className={linha.tipo === "positivo" ? "folha-positive" : ""}>{brl(linha.valor.toString())}</strong></div>)}</div><div className="folha-total"><div><span>{fechamento.data ? "Total fechado" : "Total previsto"}</span><strong>{brl(resultado.total.toString())}</strong><small>{fechamento.data ? "Valores registrados para esta quinzena" : "Valor calculado para esta quinzena"}</small></div><span className="folha-total-icon"><WalletCards size={23} aria-hidden="true" /></span></div></div> : <div className="folha-empty"><CalendarDays size={23} aria-hidden="true" /><strong>Escolha uma data de pagamento</strong><span>Os valores da quinzena vão aparecer aqui.</span></div>}
           <div className="folha-period-note"><Clock3 size={16} aria-hidden="true" /><span>O salário é dividido entre os dias 05 e 20. O centavo restante fica no dia 05.</span></div>
           {selecionado && fechamento.data && <p className="folha-closed"><LockKeyhole size={16} aria-hidden="true" /> Quinzena fechada em MOCK. Não representa aprovação nem pagamento.</p>}
+          {selecionado && resultado && "justificativa_ajuste" in resultado && resultado.justificativa_ajuste && <p>Valor calculado: {brl((BigInt(resultado.total) - BigInt(resultado.ajuste)).toString())}. Justificativa do ajuste: {resultado.justificativa_ajuste}</p>}
+          {selecionado && dataValida && fechamento.isSuccess && !fechamento.data && <details className="folha-details"><summary>Ajustar valor final fictício</summary><p>Informe o valor final ou deixe em branco para voltar ao cálculo automático.</p><form className="folha-employee-form" onSubmit={(event) => void ajustarValor(event)}><label>Valor final (R$)<input name="valor_final" inputMode="decimal" placeholder="0,00" /></label><label>Justificativa<input name="justificativa" maxLength={500} required /></label><label>Código MFA para ajuste<input name="codigo_mfa" inputMode="numeric" autoComplete="one-time-code" required /></label><Button disabled={trabalhando || previaServidor.isFetching || !previaServidor.isSuccess}>Salvar ajuste fictício</Button></form></details>}
+          {selecionado && dataValida && <Button variant="outline" disabled={imprimindoIndividual || trabalhando} onClick={imprimirIndividual}>Imprimir demonstrativo individual</Button>}
           {selecionado && dataValida && fechamento.isSuccess && !fechamento.data && <div className="folha-close-row"><p>Após fechar, esta quinzena não poderá receber novos lançamentos ou cancelamentos.</p><Button disabled={fechar.isPending || !previaServidor.isSuccess || previaServidor.isFetching} onClick={() => { const dados = `${funcionarioId}:${pagamento}`; if (tentativaFechamento.current?.dados !== dados) tentativaFechamento.current = { dados, chave: crypto.randomUUID() }; fechar.mutate({ funcionario_id: funcionarioId, pagamento, idempotencia: tentativaFechamento.current.chave }); }}>Fechar quinzena fictícia</Button></div>}
         </section>
 
@@ -177,11 +224,13 @@ export function FolhaMock({ user }: { user: Identity }) {
       <div className="folha-side">
         <section className="folha-card folha-profile"><div className="folha-side-label">FUNCIONÁRIO SELECIONADO</div><div className="folha-profile-person"><span className="folha-profile-avatar"><UserRound size={28} aria-hidden="true" /></span><div><h3>{selecionado?.nome ?? "Simulação temporária"}</h3><p>{selecionado ? "Cadastro fictício" : "Sem funcionário vinculado"}</p></div></div><div className="folha-profile-divider" /><div className="folha-profile-row"><span>Salário mensal</span><strong>{selecionado ? brl(salarioNaData(selecionado.salario_centavos, pagamento || new Date().toISOString().slice(0, 10), salarios.data ?? []).toString()) : (() => { try { return brl(centavos(salario).toString()); } catch { return "—"; } })()}</strong></div><div className="folha-profile-row"><span>Registros ativos</span><strong>{quantidadeAtiva}</strong></div></section>
         {selecionado && <section className="folha-card folha-salary"><div className="folha-title"><span className="folha-icon folha-icon-orange"><CircleDollarSign size={20} aria-hidden="true" /></span><div><h3>Histórico salarial fictício</h3><p>Alterações para pagamentos futuros</p></div></div><p className="folha-salary-initial">Salário inicial <strong>{brl(selecionado.salario_centavos)}</strong></p><form onSubmit={agendarSalario}><label>Novo salário (R$)<input name="salario" inputMode="decimal" placeholder="0,00" required /></label><label>Pagamento a partir de<input name="vigente" type="date" required /></label><Button variant="outline" disabled={alterarSalario.isPending}>Agendar salário fictício</Button></form>{!!salarios.data?.length && <ul className="folha-salary-list">{salarios.data.map((item) => <li key={item.vigente_a_partir}><span>{item.vigente_a_partir}</span><strong>{brl(item.salario_centavos)}</strong></li>)}</ul>}</section>}
+        {selecionado && <FolhaDocumentos key={selecionado.id} companyId={user.company_id} empresa={user.company} funcionarioId={selecionado.id} nome={selecionado.nome} pagamento={pagamento} fechado={!!fechamento.data} />}
         <section className="folha-card folha-flow"><div className="folha-title"><span className="folha-icon folha-icon-orange"><WalletCards size={20} aria-hidden="true" /></span><div><h3>Pagamento fictício da folha</h3><p>Acompanhe cada etapa do processo</p></div></div><ol className="folha-steps">{["Quinzena fechada", "Solicitação criada", "Aprovação", "Agendamento", "Liquidação simulada"].map((titulo, index) => <li key={titulo} className={etapa >= index ? "done" : ""}><span>{etapa >= index ? <Check size={14} aria-hidden="true" /> : index + 1}</span><div><strong>{titulo}</strong><small>{etapa >= index ? "Concluído em MOCK" : "Aguardando"}</small></div></li>)}</ol>
           {!selecionado || !fechamento.data ? <div className="folha-flow-note">Feche a quinzena de um funcionário para iniciar o pagamento fictício.</div> : <><p className="folha-flow-note">Demonstração: não há envio nem agendamento bancário e o resultado não representa crédito bancário. O limite é R$ 100.000,00.</p>{pagamentoFolha.isError && <p role="alert" className="folha-alert">Não foi possível consultar a solicitação.</p>}{pagamentoFolha.isSuccess && !pagamentoFolha.data && <Button disabled={solicitarPagamento.isPending} onClick={() => { const dados = `${funcionarioId}:${pagamento}`; if (tentativaPagamento.current?.dados !== dados) tentativaPagamento.current = { dados, chave: crypto.randomUUID() }; solicitarPagamento.mutate({ funcionario_id: funcionarioId, pagamento, idempotencia: tentativaPagamento.current.chave }); }}>Preparar pagamento fictício</Button>}{pagamentoFolha.isFetching && <p className="folha-hint">Atualizando pagamento fictício…</p>}{pagamentoFolha.isSuccess && !pagamentoFolha.isFetching && pagamentoFolha.data && <><div className="folha-payment-info"><span>Chave fictícia</span><strong>{pagamentoFolha.data.chave_ficticia}</strong><span>Valor</span><strong>{brl(pagamentoFolha.data.valor_centavos)}</strong><span className="folha-payment-status">{pagamentoFolha.data.situacao === "LIQUIDADO_MOCK" ? "Liquidação simulada" : pagamentoFolha.data.situacao === "AGENDADO_MOCK" ? "Agendado em MOCK" : pagamentoFolha.data.situacao === "APROVADO_MOCK" ? "Aprovado em MOCK" : "Aguardando aprovação"}</span></div>{pagamentoFolha.data.pode_aprovar && <form className="folha-mfa" onSubmit={(event) => { event.preventDefault(); const item = pagamentoFolha.data; if (!item) return; const form = event.currentTarget; const codigo = String(new FormData(form).get("codigo")); if (tentativaAprovacao.current?.id !== item.id) tentativaAprovacao.current = { id: item.id, chave: crypto.randomUUID() }; aprovarPagamento.mutate({ id: item.id, funcionario_id: item.funcionario_id, pagamento: item.pagamento, valor_centavos: item.valor_centavos, chave_idempotencia: tentativaAprovacao.current.chave, codigo_mfa: codigo }, { onSettled: () => form.reset() }); }}><label>Código MFA<input name="codigo" inputMode="numeric" autoComplete="one-time-code" required /></label><Button disabled={aprovarPagamento.isPending}>Aprovar pagamento fictício</Button></form>}{pagamentoFolha.data.pode_agendar && <form className="folha-mfa" onSubmit={(event) => { event.preventDefault(); const item = pagamentoFolha.data; if (!item) return; const form = event.currentTarget; const codigo = String(new FormData(form).get("codigo")); if (tentativaAgendamento.current?.id !== item.id) tentativaAgendamento.current = { id: item.id, chave: crypto.randomUUID() }; agendarPagamento.mutate({ id: item.id, funcionario_id: item.funcionario_id, pagamento: item.pagamento, valor_centavos: item.valor_centavos, chave_idempotencia: tentativaAgendamento.current.chave, codigo_mfa: codigo }, { onSettled: () => form.reset() }); }}><label>Código MFA para agendamento<input name="codigo" inputMode="numeric" autoComplete="one-time-code" required /></label><Button disabled={agendarPagamento.isPending}>Agendar ficticiamente</Button></form>}{pagamentoFolha.data.pode_simular_liquidacao && <form className="folha-mfa" onSubmit={(event) => { event.preventDefault(); const item = pagamentoFolha.data; if (!item) return; const form = event.currentTarget; const codigo = String(new FormData(form).get("codigo")); if (tentativaLiquidacao.current?.id !== item.id) tentativaLiquidacao.current = { id: item.id, chave: crypto.randomUUID() }; liquidarPagamento.mutate({ id: item.id, funcionario_id: item.funcionario_id, pagamento: item.pagamento, valor_centavos: item.valor_centavos, chave_idempotencia: tentativaLiquidacao.current.chave, codigo_mfa: codigo }, { onSettled: () => form.reset() }); }}><p>A simulação pode ocorrer em qualquer data e não representa crédito bancário.</p><label>Código MFA para simulação<input name="codigo" inputMode="numeric" autoComplete="one-time-code" required /></label><Button disabled={liquidarPagamento.isPending}>Simular liquidação</Button></form>}</>}</>}
         </section>
         <div className="folha-security-note"><ShieldCheck size={18} aria-hidden="true" /><p><strong>Ambiente de demonstração</strong><br />Use apenas dados fictícios. Nenhum pagamento é enviado.</p></div>
       </div>
     </div>
+    {impressaoIndividual && <section className="folha-print-area" aria-hidden="true"><h1>Demonstrativo individual — MOCK</h1><p>Funcionário fictício: {impressaoIndividual.nome}</p><p>Pagamento: {impressaoIndividual.pagamento.split("-").reverse().join("/")}</p><p>Período dos lançamentos: {periodo(impressaoIndividual.pagamento)}</p><p>Situação: {impressaoIndividual.fechado ? "Quinzena fechada em MOCK" : "Prévia"}</p><table><tbody>{[["Salário da quinzena", impressaoIndividual.valores.base], ["Produção extra", impressaoIndividual.valores.producao], ["Desconto de faltas", impressaoIndividual.valores.faltas], ["Adiantamentos", impressaoIndividual.valores.adiantamentos], ["Valor calculado", (BigInt(impressaoIndividual.valores.total) - BigInt(impressaoIndividual.valores.ajuste)).toString()], ["Ajuste manual", impressaoIndividual.valores.ajuste], ["Total", impressaoIndividual.valores.total]].map(([titulo, valor]) => <tr key={titulo}><th>{titulo}</th><td>{brl(valor)}</td></tr>)}</tbody></table>{impressaoIndividual.valores.justificativa_ajuste && <p>Justificativa do ajuste: {impressaoIndividual.valores.justificativa_ajuste}</p>}<p>Dados fictícios. Este documento não comprova pagamento.</p><p style={{ marginTop: "25mm" }}>________________________________________<br />Assinatura do funcionário</p></section>}
   </div>;
 }

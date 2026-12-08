@@ -30,6 +30,8 @@ Consulta documental em 23/11/2026. OAuth, saldo e extrato completo possuem adapt
 | `GET /banking/v2/saldo` | extrato.read | 10 | 10 | 200, 400, 403, 404, 503 |
 
 O adapter implementado persiste no ledger local o id, a data de inclusão, a operação, o título, a descrição e o número do documento do extrato completo. O campo `detalhes`, que pode conter dados de terceiros, não é importado.
+
+Em 07/12/2026, a especificação oficial de `TransacaoCompleta.dataInclusao` indicava string com formato `date`, mas uma consulta de leitura em produção retornou data e hora sem fuso, separadas por espaço. O adaptador aceita os dois formatos, valida a data e a hora e persiste somente a data textual, sem inferir fuso; mantém a rejeição de valores inválidos. A diferença foi observada em uma resposta e não constitui garantia de outros formatos pelo banco.
 | `POST /banking/v2/pagamento` | pagamento-boleto.write | 120 | 10 | 200, 400, 401, 403, 404, 406, 409 |
 | `GET /banking/v2/pagamento` | pagamento-boleto.read | 120 | 10 | 200, 400, 500 |
 | `POST /banking/v2/pagamento/darf` | pagamento-darf.write | 10 | 10 | 200, 400, 401, 403, 404, 500 |

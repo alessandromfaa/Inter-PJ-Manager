@@ -26,6 +26,7 @@ import { MockPayments } from "./pages/mock-payments";
 import { InterPayments } from "./pages/inter-payments";
 import { Financeiro } from "./pages/financeiro";
 import { FolhaMock } from "./pages/folha-mock";
+import { Recibos } from "./pages/recibos";
 import { PixAutomatico } from "./pages/pix-automatico";
 import { Pix } from "./pages/pix";
 import { Banking } from "./pages/banking";
@@ -152,6 +153,7 @@ function App() {
                   { name: "Pix Automático", icon: Repeat },
                 ]
               : []),
+            ...(mode.data === "PRODUCTION" && session.data.roles.some((r) => r === "ADMIN" || r === "RECEIPT_EDITOR") ? [{ name: "Recibo de 13º", icon: Receipt }] : []),
             ...(canAudit ? [{ name: "Auditoria", icon: ShieldCheck }] : []),
           ].map(({ name, icon: Icon }) => (
             <button
@@ -212,7 +214,9 @@ function App() {
                 </span>
               )}
           </div>}
-          {view === "Folha MOCK" && mode.data === "MOCK" ? (
+          {view === "Recibo de 13º" && mode.data === "PRODUCTION" ? (
+            <Recibos key={session.data.id} user={session.data} onExpired={() => setSessionExpired(true)} />
+          ) : view === "Folha MOCK" && mode.data === "MOCK" ? (
             <FolhaMock key={session.data.id} user={session.data} />
           ) : view === "Contas MOCK" && mode.data === "MOCK" ? (
             <Financeiro user={session.data} />

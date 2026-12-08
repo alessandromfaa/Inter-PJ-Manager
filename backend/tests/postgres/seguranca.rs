@@ -4,7 +4,35 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use sqlx_core::query_as::query_as;
 use tower::ServiceExt;
+
+struct ReceiptProductionStub;
+#[async_trait::async_trait]
+impl crate::application::BankProvider for ReceiptProductionStub {
+    fn environment(&self) -> &'static str {
+        "PRODUCTION"
+    }
+    async fn pix_charge(
+        &self,
+        _: Uuid,
+        _: crate::domain::pix::Txid,
+    ) -> std::result::Result<
+        crate::domain::pix::PixCharge,
+        crate::infrastructure::banking::inter::BankError,
+    > {
+        Err(crate::infrastructure::banking::inter::BankError::Mock)
+    }
+    async fn snapshot(
+        &self,
+        _: Uuid,
+    ) -> std::result::Result<
+        crate::domain::Dashboard,
+        crate::infrastructure::banking::inter::BankError,
+    > {
+        Err(crate::infrastructure::banking::inter::BankError::Mock)
+    }
+}
 
 // A URL, o nome do banco e a origem são fixos ou validados antes de gravar.
 async fn chamada(
@@ -257,6 +285,18 @@ async fn exercitar_seguranca_folha(
     other: Uuid,
     actor: Uuid,
 ) -> Result<()> {
+    let (company,): (Uuid,) = query_as("SELECT company_id FROM users WHERE id=$1")
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+    query("INSERT INTO receipt_employees(id,company_id,name,active) VALUES($1,$2,'Pessoa sintética',true),($3,$2,'Pessoa inativa',false),($4,$5,'Pessoa de outra empresa',true)")
+        .bind(Uuid::new_v4()).bind(company).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(other).execute(pool).await?;
+    assert_eq!(
+        chamada(api, "/api/recibos/funcionarios", cookie, None, origin)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let employee = Uuid::new_v4();
     query("INSERT INTO mock_payroll_employees(id,company_id,creator_id,idempotency_key,name,original_name,salary_cents) VALUES($1,$2,$3,$4,'Funcionário de outra empresa','Funcionário de outra empresa',300000)")
         .bind(employee).bind(other).bind(actor).bind(Uuid::new_v4()).execute(pool).await?;
@@ -322,6 +362,32 @@ async fn exercitar_seguranca_folha(
         .bind(user)
         .execute(pool)
         .await?;
+    let receipts = chamada(api, "/api/recibos/funcionarios", cookie, None, origin).await;
+    assert_eq!(receipts.status(), StatusCode::OK);
+    let receipts: Value = serde_json::from_slice(&to_bytes(receipts.into_body(), 65536).await?)?;
+    assert_eq!(receipts.as_array().unwrap().len(), 1);
+    assert_eq!(receipts[0]["nome"], "Pessoa sintética");
+    let test_account = Uuid::new_v4();
+    query("INSERT INTO bank_accounts(id,company_id,label) VALUES($1,$2,'Conta sintética')")
+        .bind(test_account)
+        .bind(company)
+        .execute(pool)
+        .await?;
+    query("INSERT INTO bank_transactions(id,company_id,account_id,provider_reference,amount_cents,posted_at,inter_kind,inter_title,inter_description) VALUES($1,$2,$3,$4,-100,now(),'PIX','Pix enviado ','Pessoa sintética completa')")
+        .bind(Uuid::new_v4()).bind(company).bind(test_account).bind(Uuid::new_v4().to_string()).execute(pool).await?;
+    let suggestions = chamada(
+        api,
+        "/api/recibos/funcionarios/sugestoes",
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    assert_eq!(suggestions.status(), StatusCode::OK);
+    let suggestions: Value =
+        serde_json::from_slice(&to_bytes(suggestions.into_body(), 65536).await?)?;
+    assert_eq!(suggestions.as_array().unwrap().len(), 1);
+    assert_eq!(suggestions[0]["nome_sugerido"], "Pessoa sintética completa");
     let response = chamada(api, "/api/mock/folha/funcionarios", cookie, None, origin).await;
     assert_eq!(response.status(), StatusCode::OK);
     let visible: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
@@ -837,6 +903,262 @@ async fn exercitar_seguranca_folha(
         .with_secret(creator_secret.to_vec())
         .with_account_name("ficticio@example.invalid".to_owned())
         .build()?;
+    // Apenas o solicitante designado prepara alterações; o ADMIN designado aprova.
+    let editor = Uuid::new_v4();
+    let editor_token = format!("{}{}", editor.simple(), Uuid::new_v4().simple());
+    let editor_secret = [14u8; 20];
+    let editor_cipher =
+        crate::mfa::encrypt(&[0; 32], &editor_secret).map_err(|_| anyhow::anyhow!("cifra MFA"))?;
+    query("INSERT INTO users(id,company_id,email,password_hash) SELECT $1,company_id,$2,'teste' FROM users WHERE id=$3").bind(editor).bind(format!("{editor}@example.invalid")).bind(user).execute(pool).await?;
+    query("INSERT INTO user_roles VALUES($1,'RECEIPT_EDITOR')")
+        .bind(editor)
+        .execute(pool)
+        .await?;
+    query("INSERT INTO user_sessions VALUES($1,$2,now()+interval '1 hour')")
+        .bind(Sha256::digest(editor_token.as_bytes()).to_vec())
+        .bind(editor)
+        .execute(pool)
+        .await?;
+    query("INSERT INTO user_mfa_credentials(company_id,user_id,encrypted_secret,enabled_at) SELECT company_id,id,$2,now() FROM users WHERE id=$1").bind(editor).bind(editor_cipher).execute(pool).await?;
+    query("INSERT INTO receipt_company_authority(company_id,requester_id,approver_id) VALUES($1,$2,$3)").bind(company).bind(editor).bind(approver).execute(pool).await?;
+    let editor_cookie = format!("pj_session={editor_token}");
+    let editor_totp = totp_rs::Builder::new()
+        .with_secret(editor_secret.to_vec())
+        .with_account_name("editor@example.invalid".to_owned())
+        .build()?;
+    let production_api = router(App {
+        db: pool.clone(),
+        secure: true,
+        origin: origin.into(),
+        dummy: Arc::new(hash("senha sintética de teste")?),
+        workers: Arc::new(Semaphore::new(4)),
+        bank: Arc::new(ReceiptProductionStub),
+        mfa_key: Arc::new([0; 32]),
+    });
+    assert_eq!(
+        chamada(&production_api, "/api/mfa", &editor_cookie, None, origin)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        chamada(&production_api, "/api/mfa", &approver_cookie, None, origin)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        chamada(&production_api, "/api/mfa", cookie, None, origin)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id IN ($1,$2)")
+        .bind(editor)
+        .bind(approver)
+        .execute(pool)
+        .await?;
+    let request_key = Uuid::new_v4();
+    let change = json!({"funcionario_id":receipts[0]["id"],"nome_anterior":"Pessoa sintética","nome":"Pessoa sintética completa","idempotencia":request_key,"codigo_mfa":editor_totp.generate_current().to_string()});
+    let change_path = "/api/recibos/funcionarios/solicitacoes";
+    assert_eq!(
+        chamada(api, change_path, cookie, Some(change.clone()), origin)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(chamada(api, "/api/mock/pagamentos/pix", &editor_cookie, Some(json!({"intent_id":Uuid::new_v4(),"destinatario":"FORNECEDOR_DEMO","valor_centavos":"100"})), origin).await.status(), StatusCode::FORBIDDEN);
+    query("INSERT INTO user_roles VALUES($1,'OPERATOR')")
+        .bind(editor)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        chamada(
+            api,
+            "/api/recibos/funcionarios",
+            &editor_cookie,
+            None,
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    query("DELETE FROM user_roles WHERE user_id=$1 AND role='OPERATOR'")
+        .bind(editor)
+        .execute(pool)
+        .await?;
+    let request = chamada(
+        api,
+        change_path,
+        &editor_cookie,
+        Some(change.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(request.status(), StatusCode::OK);
+    let requested: Value = serde_json::from_slice(&to_bytes(request.into_body(), 65536).await?)?;
+    assert_eq!(
+        chamada(
+            api,
+            change_path,
+            &editor_cookie,
+            Some(change.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let mut changed_payload = change.clone();
+    changed_payload["nome"] = json!("Nome diferente");
+    assert_eq!(
+        chamada(
+            api,
+            change_path,
+            &editor_cookie,
+            Some(changed_payload),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let approve_path = format!(
+        "{change_path}/{}/aprovar",
+        requested["id"].as_str().unwrap()
+    );
+    let mut receipt_approval = json!({"idempotencia":Uuid::new_v4(),"codigo_mfa":generator.generate_current().to_string()});
+    assert_eq!(
+        chamada(
+            api,
+            &approve_path,
+            cookie,
+            Some(receipt_approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        chamada(
+            api,
+            &approve_path,
+            &editor_cookie,
+            Some(receipt_approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    query("INSERT INTO user_roles VALUES($1,'ADMIN')")
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        chamada(
+            api,
+            &approve_path,
+            &foreign_cookie,
+            Some(receipt_approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    query("DELETE FROM user_roles WHERE user_id=$1 AND role='ADMIN'")
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    receipt_approval["codigo_mfa"] = json!("invalido");
+    assert_eq!(
+        chamada(
+            api,
+            &approve_path,
+            &approver_cookie,
+            Some(receipt_approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    receipt_approval["codigo_mfa"] = json!(generator.generate_current().to_string());
+    assert_eq!(
+        chamada(
+            api,
+            &approve_path,
+            &approver_cookie,
+            Some(receipt_approval.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        chamada(
+            api,
+            &approve_path,
+            &approver_cookie,
+            Some(receipt_approval),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let names = chamada(api, "/api/recibos/funcionarios", cookie, None, origin).await;
+    let names: Value = serde_json::from_slice(&to_bytes(names.into_body(), 65536).await?)?;
+    assert_eq!(names[0]["nome"], "Pessoa sintética completa");
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id IN ($1,$2)")
+        .bind(editor)
+        .bind(approver)
+        .execute(pool)
+        .await?;
+    let create = json!({"funcionario_id":null,"nome_anterior":null,"nome":"Outra pessoa sintética","idempotencia":Uuid::new_v4(),"codigo_mfa":editor_totp.generate_current().to_string()});
+    let created = chamada(
+        api,
+        change_path,
+        &editor_cookie,
+        Some(create.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = serde_json::from_slice(&to_bytes(created.into_body(), 65536).await?)?;
+    assert_eq!(
+        chamada(api, change_path, &editor_cookie, Some(create), origin)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let create_approval = json!({"idempotencia":Uuid::new_v4(),"codigo_mfa":generator.generate_current().to_string()});
+    let create_path = format!("{change_path}/{}/aprovar", created["id"].as_str().unwrap());
+    assert_eq!(
+        chamada(
+            api,
+            &create_path,
+            &approver_cookie,
+            Some(create_approval),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id IN ($1,$2)")
+        .bind(editor)
+        .bind(approver)
+        .execute(pool)
+        .await?;
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
     let schedule = json!({"id":result["id"],"funcionario_id":own,"pagamento":"2026-12-05","valor_centavos":"150400","chave_idempotencia":Uuid::new_v4(),"codigo_mfa":creator_totp.generate_current().to_string()});
     let scheduled = chamada(
         api,
@@ -1151,6 +1473,66 @@ async fn exercitar_seguranca_folha(
         .status(),
         StatusCode::CONFLICT
     );
+    let preview_path =
+        format!("/api/mock/folha/previa?funcionario_id={other_employee}&pagamento=2026-12-20");
+    let preview = chamada(api, &preview_path, cookie, None, origin).await;
+    let preview_bytes = to_bytes(preview.into_body(), 65536).await?;
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let adjustment = json!({"funcionario_id":other_employee,"pagamento":"2026-12-20","valor_final_centavos":"155000","justificativa":"Correção fictícia","revisao":hex::encode(Sha256::digest(&preview_bytes)),"idempotencia":Uuid::new_v4(),"codigo_mfa":creator_totp.generate_current().to_string()});
+    let mut invalid_mfa = adjustment.clone();
+    invalid_mfa["codigo_mfa"] = json!("invalido");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/ajustes",
+            cookie,
+            Some(invalid_mfa),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let first = chamada(
+        api,
+        "/api/mock/folha/ajustes",
+        cookie,
+        Some(adjustment.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first: Value = serde_json::from_slice(&to_bytes(first.into_body(), 65536).await?)?;
+    assert_eq!(first["total"], "155000");
+    assert_eq!(first["ajuste"], "4989");
+    let repeated = chamada(
+        api,
+        "/api/mock/folha/ajustes",
+        cookie,
+        Some(adjustment.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(repeated.status(), StatusCode::OK);
+    let repeated: Value = serde_json::from_slice(&to_bytes(repeated.into_body(), 65536).await?)?;
+    assert_eq!(first, repeated);
+    let mut conflicting = adjustment.clone();
+    conflicting["valor_final_centavos"] = json!("155001");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/ajustes",
+            cookie,
+            Some(conflicting),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
     let report = chamada(
         api,
         "/api/mock/folha/relatorio?pagamento=2026-12-20",
@@ -1196,7 +1578,252 @@ async fn exercitar_seguranca_folha(
     .await;
     let other_closure: Value =
         serde_json::from_slice(&to_bytes(other_closure.into_body(), 65536).await?)?;
-    assert_eq!(other_closure["total"], "150011");
+    assert_eq!(other_closure["total"], "155000");
+    assert_eq!(other_closure["ajuste"], "4989");
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let document = json!({"funcionario_id":other_employee,"tipo":"DECIMO_TERCEIRO","ano":2026,"parcela":1,"data":"2026-12-20","pagamento":null,"valor_centavos":"50000","descricao":"13º fictício","idempotencia":Uuid::new_v4(),"codigo_mfa":creator_totp.generate_current().to_string()});
+    let mut invalid_document = document.clone();
+    invalid_document["codigo_mfa"] = json!("invalido");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/documentos",
+            cookie,
+            Some(invalid_document),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let created = chamada(
+        api,
+        "/api/mock/folha/documentos",
+        cookie,
+        Some(document.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = serde_json::from_slice(&to_bytes(created.into_body(), 65536).await?)?;
+    assert_eq!(created["finalizado"], false);
+    let repeated = chamada(
+        api,
+        "/api/mock/folha/documentos",
+        cookie,
+        Some(document.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(repeated.status(), StatusCode::OK);
+    let repeated: Value = serde_json::from_slice(&to_bytes(repeated.into_body(), 65536).await?)?;
+    assert_eq!(created, repeated);
+    let mut conflict = document.clone();
+    conflict["valor_centavos"] = json!("51000");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/documentos",
+            cookie,
+            Some(conflict),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let mut missing_closure = document.clone();
+    missing_closure["tipo"] = json!("COMPLEMENTAR");
+    missing_closure["ano"] = Value::Null;
+    missing_closure["parcela"] = Value::Null;
+    missing_closure["pagamento"] = json!("2027-01-05");
+    missing_closure["idempotencia"] = json!(Uuid::new_v4());
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/documentos",
+            cookie,
+            Some(missing_closure),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let id = created["id"].as_str().unwrap();
+    let finish_path = format!("/api/mock/folha/documentos/{id}/finalizar");
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(approver)
+        .execute(pool)
+        .await?;
+    let finish = json!({"idempotencia":Uuid::new_v4(),"codigo_mfa":generator.generate_current().to_string()});
+    assert_eq!(
+        chamada(api, &finish_path, cookie, Some(finish.clone()), origin)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let result = chamada(
+        api,
+        &finish_path,
+        &approver_cookie,
+        Some(finish.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let result: Value = serde_json::from_slice(&to_bytes(result.into_body(), 65536).await?)?;
+    assert_eq!(result["finalizado"], true);
+    assert_eq!(
+        chamada(api, &finish_path, &approver_cookie, Some(finish), origin)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let complement = json!({"funcionario_id":other_employee,"tipo":"COMPLEMENTAR","ano":null,"parcela":null,"data":"2026-12-21","pagamento":"2026-12-20","valor_centavos":"-1000","descricao":"Diferença fictícia","idempotencia":Uuid::new_v4(),"codigo_mfa":creator_totp.generate_current().to_string()});
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/documentos",
+            cookie,
+            Some(complement),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let unchanged = chamada(
+        api,
+        &format!(
+            "/api/mock/folha/fechamentos?funcionario_id={other_employee}&pagamento=2026-12-20"
+        ),
+        cookie,
+        None,
+        origin,
+    )
+    .await;
+    let unchanged: Value = serde_json::from_slice(&to_bytes(unchanged.into_body(), 65536).await?)?;
+    assert_eq!(unchanged["total"], "155000");
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let mut draft = document.clone();
+    draft["ano"] = json!(2027);
+    draft["idempotencia"] = json!(Uuid::new_v4());
+    let created = chamada(
+        api,
+        "/api/mock/folha/documentos",
+        cookie,
+        Some(draft.clone()),
+        origin,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = serde_json::from_slice(&to_bytes(created.into_body(), 65536).await?)?;
+    let cancel_path = format!(
+        "/api/mock/folha/documentos/{}/cancelar",
+        created["id"].as_str().unwrap()
+    );
+    let cancel = json!({"motivo":"Correção fictícia","idempotencia":Uuid::new_v4(),"codigo_mfa":creator_totp.generate_current().to_string()});
+    assert_eq!(
+        chamada(
+            api,
+            &cancel_path,
+            &approver_cookie,
+            Some(cancel.clone()),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let mut invalid_cancel = cancel.clone();
+    invalid_cancel["codigo_mfa"] = json!("invalido");
+    assert_eq!(
+        chamada(api, &cancel_path, cookie, Some(invalid_cancel), origin)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let cancelled = chamada(api, &cancel_path, cookie, Some(cancel.clone()), origin).await;
+    assert_eq!(cancelled.status(), StatusCode::OK);
+    let cancelled: Value = serde_json::from_slice(&to_bytes(cancelled.into_body(), 65536).await?)?;
+    assert_eq!(cancelled["cancelado"], true);
+    assert_eq!(
+        chamada(api, &cancel_path, cookie, Some(cancel.clone()), origin)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let mut different_cancel = cancel;
+    different_cancel["motivo"] = json!("Outro motivo");
+    assert_eq!(
+        chamada(api, &cancel_path, cookie, Some(different_cancel), origin)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let cancelled_id = created["id"].as_str().unwrap();
+    let final_path = format!("/api/mock/folha/documentos/{cancelled_id}/finalizar");
+    assert_eq!(
+        chamada(
+            api,
+            &final_path,
+            &approver_cookie,
+            Some(json!({"idempotencia":Uuid::new_v4(),"codigo_mfa":"000000"})),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    query("UPDATE user_mfa_credentials SET last_totp_counter=-1 WHERE user_id=$1")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    draft["idempotencia"] = json!(Uuid::new_v4());
+    draft["valor_centavos"] = json!("51000");
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/documentos",
+            cookie,
+            Some(draft),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let final_cancel = format!("/api/mock/folha/documentos/{id}/cancelar");
+    assert_eq!(chamada(api, &final_cancel, cookie, Some(json!({"motivo":"Não permitido","idempotencia":Uuid::new_v4(),"codigo_mfa":"000000"})), origin).await.status(), StatusCode::CONFLICT);
+    let mut after_closure = adjustment;
+    after_closure["idempotencia"] = json!(Uuid::new_v4());
+    assert_eq!(
+        chamada(
+            api,
+            "/api/mock/folha/ajustes",
+            cookie,
+            Some(after_closure),
+            origin
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
     query("DELETE FROM user_roles WHERE user_id=$1 AND role='ADMIN'")
         .bind(user)
         .execute(pool)

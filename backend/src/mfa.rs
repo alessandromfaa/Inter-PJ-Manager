@@ -76,23 +76,25 @@ fn totp(secret: &[u8], email: &str) -> Result<Totp> {
 }
 
 async fn identity(app: &App, headers: &HeaderMap) -> Result<auth::Identity> {
-    if app.bank.environment() != "MOCK"
-        && !crate::config::payment_preparation(app.bank.environment())
-    {
-        return Err(Error::Missing);
-    }
     let user = auth::identity(app, headers).await?;
-    if app.bank.environment() != "MOCK"
-        && (app
-            .bank
-            .collection_binding()
-            .is_none_or(|(company, _)| company != user.company_id)
-            || !user
+    if app.bank.environment() != "MOCK" {
+        let payment_user = crate::config::payment_preparation(app.bank.environment())
+            && app
+                .bank
+                .collection_binding()
+                .is_some_and(|(company, _)| company == user.company_id)
+            && user
                 .roles
                 .iter()
-                .any(|r| matches!(r.as_str(), "ADMIN" | "APPROVER" | "OPERATOR")))
-    {
-        return Err(Error::Forbidden);
+                .any(|r| matches!(r.as_str(), "ADMIN" | "APPROVER" | "OPERATOR"));
+        let receipt_user: bool = query_scalar("SELECT EXISTS(SELECT 1 FROM receipt_company_authority WHERE company_id=$1 AND ((requester_id=$2 AND $3) OR (approver_id=$2 AND $4)))")
+            .bind(user.company_id).bind(user.id)
+            .bind(user.roles.iter().any(|r| r == "RECEIPT_EDITOR"))
+            .bind(user.roles.iter().any(|r| r == "ADMIN"))
+            .fetch_one(&app.db).await?;
+        if !payment_user && !receipt_user {
+            return Err(Error::Forbidden);
+        }
     }
     Ok(user)
 }

@@ -1,6 +1,6 @@
 use super::BankError;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Number;
 use time::Date;
 
@@ -83,6 +83,7 @@ pub struct Page {
 pub struct Transaction {
     pub id_transacao: String,
     pub data_transacao: Date,
+    #[serde(default, deserialize_with = "inclusion_date")]
     pub data_inclusao: Option<Date>,
     pub tipo_transacao: String,
     pub titulo: Option<String>,
@@ -90,6 +91,35 @@ pub struct Transaction {
     pub numero_documento: Option<String>,
     tipo_operacao: Direction,
     valor: String,
+}
+
+fn inclusion_date<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Date>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|value| {
+            Date::parse(
+                &value,
+                time::macros::format_description!("[year]-[month]-[day]"),
+            )
+            .or_else(|_| {
+                time::PrimitiveDateTime::parse(
+                    &value,
+                    time::macros::format_description!(
+                        "[year]-[month]-[day] [hour]:[minute]:[second]"
+                    ),
+                )
+                .or_else(|_| {
+                    time::PrimitiveDateTime::parse(
+                        &value,
+                        time::macros::format_description!(
+                            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"
+                        ),
+                    )
+                })
+                .map(|timestamp| timestamp.date())
+            })
+            .map_err(|_| D::Error::custom("data de inclusão inválida"))
+        })
+        .transpose()
 }
 #[derive(Deserialize)]
 enum Direction {
@@ -252,5 +282,30 @@ mod tests {
         let balance = balance.convert().unwrap();
         assert_eq!(balance.available, "9007199254740993");
         assert!(balance.credit_limit.is_none());
+    }
+
+    #[test]
+    fn data_inclusao_aceita_data_e_hora_observada_sem_aceitar_formato_invalido() {
+        let base = serde_json::json!({"idTransacao":"sintetica", "dataTransacao":"2026-12-01", "tipoTransacao":"PIX", "tipoOperacao":"C", "valor":"1.00"});
+        for value in [
+            "2026-12-01",
+            "2026-12-01 13:45:30",
+            "2026-12-01 13:45:30.123",
+        ] {
+            let mut input = base.clone();
+            input["dataInclusao"] = value.into();
+            let transaction: Transaction = serde_json::from_value(input).unwrap();
+            assert_eq!(
+                transaction.data_inclusao,
+                Some(time::macros::date!(2026 - 12 - 01))
+            );
+        }
+        for value in ["2026-12-01 25:00:00", "2026-12-01 dados extras"] {
+            let mut input = base.clone();
+            input["dataInclusao"] = value.into();
+            assert!(serde_json::from_value::<Transaction>(input).is_err());
+        }
+        let transaction: Transaction = serde_json::from_value(base).unwrap();
+        assert!(transaction.data_inclusao.is_none());
     }
 }

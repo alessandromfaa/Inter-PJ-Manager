@@ -24,6 +24,342 @@ async fn admin(app: &App, headers: &HeaderMap) -> Result<Identity> {
 }
 
 #[derive(Serialize)]
+pub struct PayrollDocument {
+    id: Uuid,
+    funcionario_id: Uuid,
+    tipo: String,
+    ano: Option<i32>,
+    parcela: Option<i16>,
+    data: Date,
+    pagamento: Option<Date>,
+    valor_centavos: String,
+    descricao: String,
+    finalizado: bool,
+    cancelado: bool,
+    motivo_cancelamento: Option<String>,
+    nome_funcionario: String,
+    nome_empresa: String,
+}
+type DocumentRow = (
+    Uuid,
+    Uuid,
+    String,
+    Option<i32>,
+    Option<i16>,
+    Date,
+    Option<Date>,
+    i64,
+    String,
+    bool,
+    bool,
+    Option<String>,
+    String,
+    String,
+);
+fn document_output(row: DocumentRow) -> PayrollDocument {
+    let (
+        id,
+        funcionario_id,
+        tipo,
+        ano,
+        parcela,
+        data,
+        pagamento,
+        valor,
+        descricao,
+        finalizado,
+        cancelado,
+        motivo_cancelamento,
+        nome_funcionario,
+        nome_empresa,
+    ) = row;
+    PayrollDocument {
+        id,
+        funcionario_id,
+        tipo,
+        ano,
+        parcela,
+        data,
+        pagamento,
+        valor_centavos: valor.to_string(),
+        descricao,
+        finalizado,
+        cancelado,
+        motivo_cancelamento,
+        nome_funcionario,
+        nome_empresa,
+    }
+}
+macro_rules! document_sql { ($suffix:literal) => { concat!("SELECT d.id,d.employee_id,d.kind,d.reference_year,d.installment,d.document_date,c.payment_date,d.amount_cents,d.description,d.finalized_at IS NOT NULL,d.cancelled_at IS NOT NULL,d.cancellation_reason,d.employee_name,d.company_name FROM mock_payroll_documents d LEFT JOIN mock_payroll_closures c ON c.company_id=d.company_id AND c.id=d.closure_id", $suffix) }; }
+
+#[derive(Deserialize)]
+pub struct DocumentsQuery {
+    funcionario_id: Uuid,
+}
+
+pub async fn documents(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(input): Query<DocumentsQuery>,
+) -> Result<Json<Vec<PayrollDocument>>> {
+    let user = admin(&app, &headers).await?;
+    let rows: Vec<DocumentRow> = query_as(document_sql!(
+        " WHERE d.company_id=$1 AND d.employee_id=$2 ORDER BY d.created_at DESC,d.id LIMIT 201"
+    ))
+    .bind(user.company_id)
+    .bind(input.funcionario_id)
+    .fetch_all(&app.db)
+    .await?;
+    if rows.len() > 200 {
+        return Err(Error::Invalid(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    Ok(Json(rows.into_iter().map(document_output).collect()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentInput {
+    funcionario_id: Uuid,
+    tipo: String,
+    ano: Option<i32>,
+    parcela: Option<i16>,
+    data: Date,
+    pagamento: Option<Date>,
+    valor_centavos: String,
+    descricao: String,
+    idempotencia: Uuid,
+    codigo_mfa: String,
+}
+
+pub async fn create_document(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: std::result::Result<Json<DocumentInput>, JsonRejection>,
+) -> Result<Json<PayrollDocument>> {
+    let user = admin(&app, &headers).await?;
+    let Json(input) = body.map_err(|e| Error::Invalid(e.status()))?;
+    let amount = input
+        .valor_centavos
+        .parse::<i64>()
+        .map_err(|_| Error::Invalid(StatusCode::UNPROCESSABLE_ENTITY))?;
+    let description = input.descricao.trim();
+    let valid = match input.tipo.as_str() {
+        "DECIMO_TERCEIRO" => {
+            input.ano.is_some_and(|v| (1900..=9999).contains(&v))
+                && input.parcela.is_some_and(|v| [1, 2].contains(&v))
+                && input.pagamento.is_none()
+                && (1..=999_999_999_999).contains(&amount)
+        }
+        "COMPLEMENTAR" => {
+            input.ano.is_none()
+                && input.parcela.is_none()
+                && input.pagamento.is_some_and(|v| [5, 20].contains(&v.day()))
+                && amount != 0
+                && (-999_999_999_999..=999_999_999_999).contains(&amount)
+        }
+        _ => false,
+    };
+    if !valid || description.is_empty() || description.len() > 500 {
+        return Err(Error::Invalid(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    let mut tx = app.db.begin().await?;
+    query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("folha-documento:{}:{}", user.company_id, user.id))
+        .execute(&mut *tx)
+        .await?;
+    let employee: Option<(String,)> = query_as(
+        "SELECT name FROM mock_payroll_employees WHERE company_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(user.company_id)
+    .bind(input.funcionario_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let employee_name = employee.ok_or(Error::Missing)?.0;
+    let previous: Option<DocumentRow> = query_as(document_sql!(
+        " WHERE d.company_id=$1 AND d.actor_id=$2 AND d.idempotency_key=$3"
+    ))
+    .bind(user.company_id)
+    .bind(user.id)
+    .bind(input.idempotencia)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(row) = previous {
+        if row.1 != input.funcionario_id
+            || row.2 != input.tipo
+            || row.3 != input.ano
+            || row.4 != input.parcela
+            || row.5 != input.data
+            || row.6 != input.pagamento
+            || row.7 != amount
+            || row.8 != description
+        {
+            return Err(Error::Conflict);
+        }
+        tx.commit().await?;
+        return Ok(Json(document_output(row)));
+    }
+    let closure: Option<Uuid> = if let Some(date) = input.pagamento {
+        let row: Option<(Uuid,)> = query_as("SELECT id FROM mock_payroll_closures WHERE company_id=$1 AND employee_id=$2 AND payment_date=$3").bind(user.company_id).bind(input.funcionario_id).bind(date).fetch_optional(&mut *tx).await?;
+        Some(row.ok_or(Error::Conflict)?.0)
+    } else {
+        None
+    };
+    if !mfa::consume_code(&mut tx, &app, &user, &input.codigo_mfa).await? {
+        tx.commit().await?;
+        return Err(Error::Unauthorized);
+    }
+    let id = Uuid::new_v4();
+    let inserted=query("INSERT INTO mock_payroll_documents(id,company_id,employee_id,actor_id,idempotency_key,kind,reference_year,installment,document_date,closure_id,amount_cents,description,employee_name,company_name) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING")
+        .bind(id).bind(user.company_id).bind(input.funcionario_id).bind(user.id).bind(input.idempotencia).bind(&input.tipo).bind(input.ano).bind(input.parcela).bind(input.data).bind(closure).bind(amount).bind(description).bind(employee_name).bind(&user.company).execute(&mut *tx).await?;
+    if inserted.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    query("INSERT INTO audit_logs(company_id,actor,action) VALUES($1,$2,$3)")
+        .bind(user.company_id)
+        .bind(user.id)
+        .bind(format!("Documento fictício de folha criado ({id})"))
+        .execute(&mut *tx)
+        .await?;
+    let row: DocumentRow = query_as(document_sql!(" WHERE d.company_id=$1 AND d.id=$2"))
+        .bind(user.company_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(document_output(row)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeDocumentInput {
+    idempotencia: Uuid,
+    codigo_mfa: String,
+}
+pub async fn finalize_document(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: std::result::Result<Json<FinalizeDocumentInput>, JsonRejection>,
+) -> Result<Json<PayrollDocument>> {
+    let user = admin(&app, &headers).await?;
+    let Json(input) = body.map_err(|e| Error::Invalid(e.status()))?;
+    let mut tx = app.db.begin().await?;
+    query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!(
+            "folha-documento-final:{}:{}",
+            user.company_id, user.id
+        ))
+        .execute(&mut *tx)
+        .await?;
+    let existing: Option<(Uuid,Option<Uuid>,Option<Uuid>,bool)> = query_as("SELECT actor_id,finalized_by,finalization_key,cancelled_at IS NOT NULL FROM mock_payroll_documents WHERE company_id=$1 AND id=$2 FOR UPDATE").bind(user.company_id).bind(id).fetch_optional(&mut *tx).await?;
+    let (creator, actor, key, cancelled) = existing.ok_or(Error::Missing)?;
+    if cancelled {
+        return Err(Error::Conflict);
+    }
+    if creator == user.id {
+        return Err(Error::Forbidden);
+    }
+    if actor.is_some() {
+        if actor != Some(user.id) || key != Some(input.idempotencia) {
+            return Err(Error::Conflict);
+        }
+    } else {
+        let (reused,): (bool,) = query_as("SELECT EXISTS(SELECT 1 FROM mock_payroll_documents WHERE company_id=$1 AND finalized_by=$2 AND finalization_key=$3)").bind(user.company_id).bind(user.id).bind(input.idempotencia).fetch_one(&mut *tx).await?;
+        if reused {
+            return Err(Error::Conflict);
+        }
+        if !mfa::consume_code(&mut tx, &app, &user, &input.codigo_mfa).await? {
+            tx.commit().await?;
+            return Err(Error::Unauthorized);
+        }
+        query("UPDATE mock_payroll_documents SET finalized_at=now(),finalized_by=$3,finalization_key=$4 WHERE company_id=$1 AND id=$2").bind(user.company_id).bind(id).bind(user.id).bind(input.idempotencia).execute(&mut *tx).await?;
+        query("INSERT INTO audit_logs(company_id,actor,action) VALUES($1,$2,$3)")
+            .bind(user.company_id)
+            .bind(user.id)
+            .bind(format!("Documento fictício de folha finalizado ({id})"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    let row: DocumentRow = query_as(document_sql!(" WHERE d.company_id=$1 AND d.id=$2"))
+        .bind(user.company_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(document_output(row)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelDocumentInput {
+    motivo: String,
+    idempotencia: Uuid,
+    codigo_mfa: String,
+}
+type CancellationState = (Uuid, bool, Option<Uuid>, Option<Uuid>, Option<String>);
+
+pub async fn cancel_document(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: std::result::Result<Json<CancelDocumentInput>, JsonRejection>,
+) -> Result<Json<PayrollDocument>> {
+    let user = admin(&app, &headers).await?;
+    let Json(input) = body.map_err(|e| Error::Invalid(e.status()))?;
+    let reason = input.motivo.trim();
+    if reason.is_empty() || reason.len() > 500 {
+        return Err(Error::Invalid(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    let mut tx = app.db.begin().await?;
+    query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!(
+            "folha-documento-cancel:{}:{}",
+            user.company_id, user.id
+        ))
+        .execute(&mut *tx)
+        .await?;
+    let existing: Option<CancellationState> = query_as("SELECT actor_id,finalized_at IS NOT NULL,cancelled_by,cancellation_key,cancellation_reason FROM mock_payroll_documents WHERE company_id=$1 AND id=$2 FOR UPDATE").bind(user.company_id).bind(id).fetch_optional(&mut *tx).await?;
+    let (creator, finalized, actor, key, previous_reason) = existing.ok_or(Error::Missing)?;
+    if creator != user.id {
+        return Err(Error::Forbidden);
+    }
+    if finalized {
+        return Err(Error::Conflict);
+    }
+    if actor.is_some() {
+        if actor != Some(user.id)
+            || key != Some(input.idempotencia)
+            || previous_reason.as_deref() != Some(reason)
+        {
+            return Err(Error::Conflict);
+        }
+    } else {
+        let (reused,): (bool,) = query_as("SELECT EXISTS(SELECT 1 FROM mock_payroll_documents WHERE company_id=$1 AND cancelled_by=$2 AND cancellation_key=$3)").bind(user.company_id).bind(user.id).bind(input.idempotencia).fetch_one(&mut *tx).await?;
+        if reused {
+            return Err(Error::Conflict);
+        }
+        if !mfa::consume_code(&mut tx, &app, &user, &input.codigo_mfa).await? {
+            tx.commit().await?;
+            return Err(Error::Unauthorized);
+        }
+        query("UPDATE mock_payroll_documents SET cancelled_at=now(),cancelled_by=$3,cancellation_key=$4,cancellation_reason=$5 WHERE company_id=$1 AND id=$2").bind(user.company_id).bind(id).bind(user.id).bind(input.idempotencia).bind(reason).execute(&mut *tx).await?;
+        query("INSERT INTO audit_logs(company_id,actor,action) VALUES($1,$2,$3)")
+            .bind(user.company_id)
+            .bind(user.id)
+            .bind(format!("Rascunho fictício de folha cancelado ({id})"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    let row: DocumentRow = query_as(document_sql!(" WHERE d.company_id=$1 AND d.id=$2"))
+        .bind(user.company_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(document_output(row)))
+}
+
+#[derive(Serialize)]
 pub struct Employee {
     id: Uuid,
     nome: String,
@@ -187,10 +523,11 @@ pub struct ReportRow {
     faltas_justificadas: i64,
     desconto_faltas_centavos: String,
     total_centavos: String,
+    ajuste_id: Option<Uuid>,
     situacao: String,
 }
 
-type ReportRowDb = (Uuid, String, i64, i64, String, String, String);
+type ReportRowDb = (Uuid, String, i64, i64, String, String, Option<Uuid>, String);
 
 pub async fn report(
     State(app): State<App>,
@@ -216,8 +553,9 @@ async fn calculate_report(
         SELECT e.id,e.name,
           COALESCE(a.unjustified,0),COALESCE(a.justified,0),
           COALESCE(c.absences_cents, COALESCE(a.unjustified,0)::numeric * ((s.salary+15)/30))::text,
-          COALESCE(c.total_cents, (s.salary/2 + CASE WHEN extract(day FROM $2::date)=5 THEN s.salary%2 ELSE 0 END)::numeric
+          COALESCE(c.total_cents, adj.final_cents, (s.salary/2 + CASE WHEN extract(day FROM $2::date)=5 THEN s.salary%2 ELSE 0 END)::numeric
             + COALESCE(a.production,0) - COALESCE(a.unjustified,0)::numeric * ((s.salary+15)/30) - COALESCE(a.advances,0))::text,
+          CASE WHEN c.id IS NULL THEN adj.id ELSE NULL END,
           CASE WHEN c.id IS NULL THEN 'PREVIA' WHEN p.settled_at IS NOT NULL THEN 'LIQUIDADO_MOCK'
             WHEN p.scheduled_at IS NOT NULL THEN 'AGENDADO_MOCK' WHEN p.approved_at IS NOT NULL THEN 'APROVADO_MOCK'
             WHEN p.id IS NOT NULL THEN 'AGUARDANDO_APROVACAO' ELSE 'FECHADA' END
@@ -233,6 +571,7 @@ async fn calculate_report(
           AND x.occurred_on > CASE WHEN extract(day FROM $2::date)=20 THEN date_trunc('month',$2::date)::date+4
             ELSE (date_trunc('month',$2::date)-interval '1 month')::date+19 END AND x.occurred_on <= $2) a ON true
         LEFT JOIN mock_payroll_closures c ON c.company_id=e.company_id AND c.employee_id=e.id AND c.payment_date=$2
+        LEFT JOIN LATERAL (SELECT id,final_cents FROM mock_payroll_adjustments WHERE company_id=e.company_id AND employee_id=e.id AND payment_date=$2 ORDER BY sequence DESC LIMIT 1) adj ON true
         LEFT JOIN mock_payroll_payment_requests p ON p.company_id=c.company_id AND p.closure_id=c.id
         WHERE e.company_id=$1 ORDER BY e.name,e.id LIMIT 201
     "#).bind(company_id).bind(payment_date).fetch_all(&mut *connection).await?;
@@ -249,6 +588,7 @@ async fn calculate_report(
                 faltas_justificadas,
                 desconto_faltas_centavos,
                 total_centavos,
+                ajuste_id,
                 situacao,
             )| ReportRow {
                 funcionario_id,
@@ -257,20 +597,44 @@ async fn calculate_report(
                 faltas_justificadas,
                 desconto_faltas_centavos,
                 total_centavos,
+                ajuste_id,
                 situacao,
             },
         )
         .collect())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Preview {
     base: String,
     faltas: String,
     adiantamentos: String,
     producao: String,
     total: String,
+    ajuste: String,
+    justificativa_ajuste: Option<String>,
 }
+type PreviewInputsDb = (i64, i64, String, String, Option<i64>, Option<String>);
+type ClosedPreviewDb = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
+type PreviousClosureDb = (
+    Uuid,
+    Date,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
 
 pub async fn preview(
     State(app): State<App>,
@@ -293,6 +657,116 @@ pub async fn preview(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustmentInput {
+    funcionario_id: Uuid,
+    pagamento: Date,
+    valor_final_centavos: Option<String>,
+    justificativa: String,
+    revisao: String,
+    idempotencia: Uuid,
+    codigo_mfa: String,
+}
+
+pub async fn create_adjustment(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: std::result::Result<Json<AdjustmentInput>, JsonRejection>,
+) -> Result<Json<Preview>> {
+    let user = admin(&app, &headers).await?;
+    let Json(input) = body.map_err(|e| Error::Invalid(e.status()))?;
+    let reason = input.justificativa.trim();
+    let final_cents = input
+        .valor_final_centavos
+        .as_deref()
+        .map(str::parse::<i64>)
+        .transpose()
+        .map_err(|_| Error::Invalid(StatusCode::UNPROCESSABLE_ENTITY))?;
+    if ![5, 20].contains(&input.pagamento.day())
+        || reason.is_empty()
+        || reason.len() > 500
+        || final_cents.is_some_and(|v| !(0..=999_999_999_999).contains(&v))
+        || input.revisao.len() != 64
+    {
+        return Err(Error::Invalid(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    let mut tx = app.db.begin().await?;
+    query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("folha-ajuste:{}:{}", user.company_id, user.id))
+        .execute(&mut *tx)
+        .await?;
+    let employee: Option<(Uuid,)> =
+        query_as("SELECT id FROM mock_payroll_employees WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(user.company_id)
+            .bind(input.funcionario_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if employee.is_none() {
+        return Err(Error::Missing);
+    }
+    let previous: Option<(Uuid, Date, Option<i64>, String, String, String)> = query_as("SELECT employee_id,payment_date,final_cents,justification,review_hash,result_json FROM mock_payroll_adjustments WHERE company_id=$1 AND actor_id=$2 AND idempotency_key=$3")
+        .bind(user.company_id).bind(user.id).bind(input.idempotencia).fetch_optional(&mut *tx).await?;
+    if let Some((employee, date, value, old_reason, review, result)) = previous {
+        if employee != input.funcionario_id
+            || date != input.pagamento
+            || value != final_cents
+            || old_reason != reason
+            || review != input.revisao
+        {
+            return Err(Error::Conflict);
+        }
+        let value = serde_json::from_str(&result).map_err(|_| Error::Internal)?;
+        tx.commit().await?;
+        return Ok(Json(value));
+    }
+    let (closed,): (bool,) = query_as("SELECT EXISTS(SELECT 1 FROM mock_payroll_closures WHERE company_id=$1 AND employee_id=$2 AND payment_date=$3)")
+        .bind(user.company_id).bind(input.funcionario_id).bind(input.pagamento).fetch_one(&mut *tx).await?;
+    if closed {
+        return Err(Error::Conflict);
+    }
+    let current = calculate_preview(
+        &mut tx,
+        user.company_id,
+        input.funcionario_id,
+        input.pagamento,
+    )
+    .await?;
+    let digest = hex::encode(Sha256::digest(
+        serde_json::to_vec(&current).map_err(|_| Error::Internal)?,
+    ));
+    if digest != input.revisao {
+        return Err(Error::Conflict);
+    }
+    if !mfa::consume_code(&mut tx, &app, &user, &input.codigo_mfa).await? {
+        tx.commit().await?;
+        return Err(Error::Unauthorized);
+    }
+    query("INSERT INTO mock_payroll_adjustments(id,company_id,employee_id,actor_id,idempotency_key,payment_date,final_cents,justification,review_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(Uuid::new_v4()).bind(user.company_id).bind(input.funcionario_id).bind(user.id).bind(input.idempotencia).bind(input.pagamento).bind(final_cents).bind(reason).bind(&input.revisao).execute(&mut *tx).await?;
+    query("INSERT INTO audit_logs(company_id,actor,action) VALUES($1,$2,$3)")
+        .bind(user.company_id)
+        .bind(user.id)
+        .bind(format!(
+            "Ajuste fictício da folha ({})",
+            input.funcionario_id
+        ))
+        .execute(&mut *tx)
+        .await?;
+    let result = calculate_preview(
+        &mut tx,
+        user.company_id,
+        input.funcionario_id,
+        input.pagamento,
+    )
+    .await?;
+    query("UPDATE mock_payroll_adjustments SET result_json=$4 WHERE company_id=$1 AND actor_id=$2 AND idempotency_key=$3")
+        .bind(user.company_id).bind(user.id).bind(input.idempotencia)
+        .bind(serde_json::to_string(&result).map_err(|_| Error::Internal)?).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
 async fn calculate_preview(
     connection: &mut sqlx_postgres::PgConnection,
     company_id: Uuid,
@@ -300,9 +774,10 @@ async fn calculate_preview(
     payment_date: Date,
 ) -> Result<Preview> {
     // Uma única consulta garante que salário e lançamentos sejam lidos no mesmo snapshot.
-    let row: Option<(i64, i64, String, String)> = query_as("SELECT COALESCE((SELECT salary_cents FROM mock_payroll_salary_changes WHERE company_id=e.company_id AND employee_id=e.id AND effective_on <= $3 ORDER BY effective_on DESC LIMIT 1),e.salary_cents), (SELECT count(*) FROM mock_payroll_entries WHERE company_id=e.company_id AND employee_id=e.id AND cancelled_at IS NULL AND kind='FALTA_INJUSTIFICADA' AND occurred_on > CASE WHEN EXTRACT(DAY FROM $3::date)=20 THEN date_trunc('month',$3::date)::date + 4 ELSE (date_trunc('month',$3::date) - interval '1 month')::date + 19 END AND occurred_on <= $3), COALESCE((SELECT sum(amount_cents)::text FROM mock_payroll_entries WHERE company_id=e.company_id AND employee_id=e.id AND cancelled_at IS NULL AND kind='ADIANTAMENTO' AND occurred_on > CASE WHEN EXTRACT(DAY FROM $3::date)=20 THEN date_trunc('month',$3::date)::date + 4 ELSE (date_trunc('month',$3::date) - interval '1 month')::date + 19 END AND occurred_on <= $3),'0'), COALESCE((SELECT sum(amount_cents)::text FROM mock_payroll_entries WHERE company_id=e.company_id AND employee_id=e.id AND cancelled_at IS NULL AND kind='PRODUCAO' AND occurred_on > CASE WHEN EXTRACT(DAY FROM $3::date)=20 THEN date_trunc('month',$3::date)::date + 4 ELSE (date_trunc('month',$3::date) - interval '1 month')::date + 19 END AND occurred_on <= $3),'0') FROM mock_payroll_employees e WHERE e.company_id=$1 AND e.id=$2")
+    let row: Option<PreviewInputsDb> = query_as("SELECT COALESCE((SELECT salary_cents FROM mock_payroll_salary_changes WHERE company_id=e.company_id AND employee_id=e.id AND effective_on <= $3 ORDER BY effective_on DESC LIMIT 1),e.salary_cents), (SELECT count(*) FROM mock_payroll_entries WHERE company_id=e.company_id AND employee_id=e.id AND cancelled_at IS NULL AND kind='FALTA_INJUSTIFICADA' AND occurred_on > CASE WHEN EXTRACT(DAY FROM $3::date)=20 THEN date_trunc('month',$3::date)::date + 4 ELSE (date_trunc('month',$3::date) - interval '1 month')::date + 19 END AND occurred_on <= $3), COALESCE((SELECT sum(amount_cents)::text FROM mock_payroll_entries WHERE company_id=e.company_id AND employee_id=e.id AND cancelled_at IS NULL AND kind='ADIANTAMENTO' AND occurred_on > CASE WHEN EXTRACT(DAY FROM $3::date)=20 THEN date_trunc('month',$3::date)::date + 4 ELSE (date_trunc('month',$3::date) - interval '1 month')::date + 19 END AND occurred_on <= $3),'0'), COALESCE((SELECT sum(amount_cents)::text FROM mock_payroll_entries WHERE company_id=e.company_id AND employee_id=e.id AND cancelled_at IS NULL AND kind='PRODUCAO' AND occurred_on > CASE WHEN EXTRACT(DAY FROM $3::date)=20 THEN date_trunc('month',$3::date)::date + 4 ELSE (date_trunc('month',$3::date) - interval '1 month')::date + 19 END AND occurred_on <= $3),'0'), (SELECT final_cents FROM mock_payroll_adjustments WHERE company_id=e.company_id AND employee_id=e.id AND payment_date=$3 ORDER BY sequence DESC LIMIT 1), (SELECT CASE WHEN final_cents IS NOT NULL THEN justification END FROM mock_payroll_adjustments WHERE company_id=e.company_id AND employee_id=e.id AND payment_date=$3 ORDER BY sequence DESC LIMIT 1) FROM mock_payroll_employees e WHERE e.company_id=$1 AND e.id=$2")
         .bind(company_id).bind(employee_id).bind(payment_date).fetch_optional(&mut *connection).await?;
-    let (salary, absences, advances, production) = row.ok_or(Error::Missing)?;
+    let (salary, absences, advances, production, final_cents, justificativa_ajuste) =
+        row.ok_or(Error::Missing)?;
     let advances = advances
         .parse::<i128>()
         .map_err(|_| Error::Invalid(StatusCode::PAYLOAD_TOO_LARGE))?;
@@ -323,12 +798,15 @@ async fn calculate_preview(
         .and_then(|v| v.checked_sub(absences))
         .and_then(|v| v.checked_sub(advances))
         .ok_or(Error::Invalid(StatusCode::PAYLOAD_TOO_LARGE))?;
+    let ajuste = final_cents.map_or(0, |v| i128::from(v) - total);
     Ok(Preview {
         base: base.to_string(),
         faltas: absences.to_string(),
         adiantamentos: advances.to_string(),
         producao: production.to_string(),
-        total: total.to_string(),
+        total: (total + ajuste).to_string(),
+        ajuste: ajuste.to_string(),
+        justificativa_ajuste,
     })
 }
 
@@ -411,9 +889,9 @@ pub async fn close_bulk_periods(
         }
         let value =
             calculate_preview(&mut tx, user.company_id, employee_id, input.pagamento).await?;
-        query("INSERT INTO mock_payroll_closures(id,company_id,employee_id,actor_id,idempotency_key,payment_date,base_cents,absences_cents,advances_cents,production_cents,total_cents) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric)")
+        query("INSERT INTO mock_payroll_closures(id,company_id,employee_id,actor_id,idempotency_key,payment_date,base_cents,absences_cents,advances_cents,production_cents,total_cents,adjustment_cents,adjustment_justification) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13)")
             .bind(Uuid::new_v4()).bind(user.company_id).bind(employee_id).bind(user.id).bind(Uuid::new_v4()).bind(input.pagamento)
-            .bind(&value.base).bind(&value.faltas).bind(&value.adiantamentos).bind(&value.producao).bind(&value.total).execute(&mut *tx).await?;
+            .bind(&value.base).bind(&value.faltas).bind(&value.adiantamentos).bind(&value.producao).bind(&value.total).bind(&value.ajuste).bind(&value.justificativa_ajuste).execute(&mut *tx).await?;
         query("INSERT INTO audit_logs(company_id,actor,action) VALUES($1,$2,$3)")
             .bind(user.company_id)
             .bind(user.id)
@@ -852,15 +1330,17 @@ pub async fn get_closure(
     if ![5, 20].contains(&input.pagamento.day()) {
         return Err(Error::Invalid(StatusCode::UNPROCESSABLE_ENTITY));
     }
-    let row: Option<(String, String, String, String, String)> = query_as("SELECT base_cents::text,absences_cents::text,advances_cents::text,production_cents::text,total_cents::text FROM mock_payroll_closures WHERE company_id=$1 AND employee_id=$2 AND payment_date=$3")
+    let row: Option<ClosedPreviewDb> = query_as("SELECT base_cents::text,absences_cents::text,advances_cents::text,production_cents::text,total_cents::text,adjustment_cents::text,adjustment_justification FROM mock_payroll_closures WHERE company_id=$1 AND employee_id=$2 AND payment_date=$3")
         .bind(user.company_id).bind(input.funcionario_id).bind(input.pagamento).fetch_optional(&app.db).await?;
     Ok(Json(row.map(
-        |(base, faltas, adiantamentos, producao, total)| Preview {
+        |(base, faltas, adiantamentos, producao, total, ajuste, justificativa_ajuste)| Preview {
             base,
             faltas,
             adiantamentos,
             producao,
             total,
+            ajuste,
+            justificativa_ajuste,
         },
     )))
 }
@@ -885,9 +1365,20 @@ pub async fn close_period(
     if employee.is_none() {
         return Err(Error::Missing);
     }
-    let previous: Option<(Uuid, Date, String, String, String, String, String)> = query_as("SELECT employee_id,payment_date,base_cents::text,absences_cents::text,advances_cents::text,production_cents::text,total_cents::text FROM mock_payroll_closures WHERE company_id=$1 AND actor_id=$2 AND idempotency_key=$3")
+    let previous: Option<PreviousClosureDb> = query_as("SELECT employee_id,payment_date,base_cents::text,absences_cents::text,advances_cents::text,production_cents::text,total_cents::text,adjustment_cents::text,adjustment_justification FROM mock_payroll_closures WHERE company_id=$1 AND actor_id=$2 AND idempotency_key=$3")
         .bind(user.company_id).bind(user.id).bind(input.idempotencia).fetch_optional(&mut *tx).await?;
-    if let Some((employee, date, base, faltas, adiantamentos, producao, total)) = previous {
+    if let Some((
+        employee,
+        date,
+        base,
+        faltas,
+        adiantamentos,
+        producao,
+        total,
+        ajuste,
+        justificativa_ajuste,
+    )) = previous
+    {
         if employee != input.funcionario_id || date != input.pagamento {
             return Err(Error::Conflict);
         }
@@ -900,6 +1391,8 @@ pub async fn close_period(
                 adiantamentos,
                 producao,
                 total,
+                ajuste,
+                justificativa_ajuste,
             }),
         ));
     }
@@ -910,8 +1403,8 @@ pub async fn close_period(
         input.pagamento,
     )
     .await?;
-    let created = query("INSERT INTO mock_payroll_closures(id,company_id,employee_id,actor_id,idempotency_key,payment_date,base_cents,absences_cents,advances_cents,production_cents,total_cents) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric) ON CONFLICT DO NOTHING")
-        .bind(Uuid::new_v4()).bind(user.company_id).bind(input.funcionario_id).bind(user.id).bind(input.idempotencia).bind(input.pagamento).bind(&result.base).bind(&result.faltas).bind(&result.adiantamentos).bind(&result.producao).bind(&result.total).execute(&mut *tx).await?;
+    let created = query("INSERT INTO mock_payroll_closures(id,company_id,employee_id,actor_id,idempotency_key,payment_date,base_cents,absences_cents,advances_cents,production_cents,total_cents,adjustment_cents,adjustment_justification) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(user.company_id).bind(input.funcionario_id).bind(user.id).bind(input.idempotencia).bind(input.pagamento).bind(&result.base).bind(&result.faltas).bind(&result.adiantamentos).bind(&result.producao).bind(&result.total).bind(&result.ajuste).bind(&result.justificativa_ajuste).execute(&mut *tx).await?;
     if created.rows_affected() != 1 {
         return Err(Error::Conflict);
     }

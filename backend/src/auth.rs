@@ -56,7 +56,9 @@ pub async fn identity(app: &App, h: &HeaderMap) -> Result<Identity> {
         email: row.get("email"),
         roles: row.get("roles"),
     };
-    if identity.roles.is_empty() {
+    if identity.roles.is_empty()
+        || (identity.roles.iter().any(|role| role == "RECEIPT_EDITOR") && identity.roles.len() != 1)
+    {
         return Err(Error::Forbidden);
     }
     Ok(identity)

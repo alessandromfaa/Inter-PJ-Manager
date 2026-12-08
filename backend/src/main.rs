@@ -10,6 +10,7 @@ mod pagamentos;
 mod pagamentos_inter;
 mod pix_automatico;
 mod recebimentos;
+mod recibo;
 mod infrastructure {
     pub mod banking;
 }
@@ -113,7 +114,7 @@ async fn provision(db: &PgPool, bootstrap: bool) -> Result<()> {
     ensure!(
         matches!(
             role.as_str(),
-            "ADMIN" | "APPROVER" | "OPERATOR" | "AUDITOR" | "VIEWER"
+            "ADMIN" | "APPROVER" | "OPERATOR" | "AUDITOR" | "VIEWER" | "RECEIPT_EDITOR"
         ),
         "Perfil inválido"
     );
@@ -234,7 +235,20 @@ async fn main() -> Result<()> {
 }
 
 fn router(app: App) -> Router {
-    let mut routes = Router::new();
+    let mut routes = Router::new()
+        .route("/api/recibos/funcionarios", get(recibo::employees))
+        .route(
+            "/api/recibos/funcionarios/sugestoes",
+            get(recibo::suggestions),
+        )
+        .route(
+            "/api/recibos/funcionarios/solicitacoes",
+            get(recibo::changes).post(recibo::request_change),
+        )
+        .route(
+            "/api/recibos/funcionarios/solicitacoes/{id}/aprovar",
+            post(recibo::approve_change),
+        );
     if config::payment_preparation(app.bank.environment()) {
         routes = routes
             .route(
@@ -280,6 +294,22 @@ fn router(app: App) -> Router {
                 get(folha_mock::salary_changes).post(folha_mock::create_salary_change),
             )
             .route("/api/mock/folha/previa", get(folha_mock::preview))
+            .route(
+                "/api/mock/folha/documentos",
+                get(folha_mock::documents).post(folha_mock::create_document),
+            )
+            .route(
+                "/api/mock/folha/documentos/{id}/finalizar",
+                post(folha_mock::finalize_document),
+            )
+            .route(
+                "/api/mock/folha/documentos/{id}/cancelar",
+                post(folha_mock::cancel_document),
+            )
+            .route(
+                "/api/mock/folha/ajustes",
+                post(folha_mock::create_adjustment),
+            )
             .route("/api/mock/folha/relatorio", get(folha_mock::report))
             .route(
                 "/api/mock/folha/funcionarios/{id}/editar",

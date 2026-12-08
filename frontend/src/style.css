@@ -742,8 +742,19 @@ details > p { margin-top: .8rem; }
 .folha-bars { display: grid; gap: .65rem; margin-top: 1rem; max-height: 280px; overflow-y: auto; }.folha-bar-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(60px, 3fr) minmax(90px, auto); align-items: center; gap: .8rem; font-size: .83rem; }.folha-bar-row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.folha-bar-row strong { text-align: right; font-variant-numeric: tabular-nums; }.folha-bar-track { height: 9px; background: #eaf0f4; border-radius: 9px; overflow: hidden; }.folha-bar-track > div { height: 100%; background: #f58220; border-radius: inherit; }
 .folha-report-table-wrap { overflow: auto; max-height: 480px; margin-top: 1.15rem; }.folha-report-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: .84rem; }.folha-report-table caption { text-align: left; color: var(--folha-soft); font-size: .82rem; padding-bottom: .5rem; }.folha-report-table th, .folha-report-table td { padding: .7rem .6rem; border-bottom: 1px solid var(--folha-line); text-align: left; }.folha-report-table th { color: var(--folha-soft); font-size: .77rem; }.folha-report-link { position: relative; color: #994100; padding: .4rem 0; font-weight: 650; white-space: nowrap; }.dark .folha-report-link { color: #ffc38e; }.dark .folha-bar-track { background: #344c5d; }
 .folha-report-footnote { color: var(--folha-soft); font-size: .8rem; margin-top: .9rem; }.folha-print-area { display: none; }
+.folha-document-print { display: none; }
 @media (max-width: 700px) { .folha-report .folha-section-header { flex-direction: column; }.folha-report-actions { width: 100%; justify-content: start; }.folha-report-actions button { flex: 1; }.folha-report-date { align-items: start; flex-direction: column; }.folha-report-date p { padding: 0; }.folha-report-kpis { grid-template-columns: 1fr; }.folha-bulk { align-items: stretch; flex-direction: column; }.folha-bulk button { justify-content: center; }.folha-bar-row { grid-template-columns: minmax(75px, 1fr) minmax(40px, 1fr) auto; gap: .4rem; }.folha-report-chart-title { flex-wrap: wrap; }.folha-report-chart-title span { width: 100%; margin-left: 0; } }
 @media print {
+  body.imprimindo-documento-folha * { visibility: hidden !important; }
+  body.imprimindo-documento-folha .folha-document-print, body.imprimindo-documento-folha .folha-document-print * { visibility: visible !important; }
+  body.imprimindo-documento-folha .folha-document-print { display: block !important; position: absolute; inset: 0; color: #000; background: #fff; padding: 10mm; }
+  body.imprimindo-documento-folha .recibo-13-simples { padding: 25mm 30mm; font-family: "Times New Roman", serif; font-size: 12pt; line-height: 1.6; }
+  body.imprimindo-documento-folha .recibo-13-simples h1 { color: #000; text-align: center; font-size: 14pt; margin: 0 0 25mm; }
+  body.imprimindo-documento-folha .recibo-13-simples .recibo-13-texto { text-align: justify; text-indent: 12mm; }
+  body.imprimindo-documento-folha .recibo-13-simples .recibo-13-data { text-align: center; margin-top: 22mm; }
+  body.imprimindo-documento-folha .recibo-13-simples .recibo-13-assinatura { text-align: center; margin-top: 28mm; }
+  body.imprimindo-documento-folha .recibo-13-simples .recibo-13-assinatura p { margin: 0; }
+  body.imprimindo-documento-folha .recibo-13-simples .recibo-13-aviso { margin-top: 18mm; font-size: 9pt; text-align: center; }
   body.imprimindo-folha * { visibility: hidden !important; }
   body.imprimindo-folha .folha-print-area, body.imprimindo-folha .folha-print-area * { visibility: visible !important; }
   body.imprimindo-folha .shell, body.imprimindo-folha .workspace, body.imprimindo-folha .content, body.imprimindo-folha .folha-page { display: block !important; width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; background: #fff !important; }

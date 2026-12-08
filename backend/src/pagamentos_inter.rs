@@ -25,6 +25,23 @@ type Tx<'a> = Transaction<'a, Postgres>;
 fn role(user: &Identity, required: &str) -> bool {
     user.roles.iter().any(|r| r == "ADMIN" || r == required)
 }
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+    #[test]
+    fn editor_de_recibos_nao_pode_operar_ou_aprovar_pix() {
+        let user = Identity {
+            id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            company: "Empresa fictícia".into(),
+            email: "editor@example.invalid".into(),
+            roles: vec!["RECEIPT_EDITOR".into()],
+        };
+        assert!(!role(&user, "OPERATOR"));
+        assert!(!role(&user, "APPROVER"));
+    }
+}
 async fn context(app: &App, headers: &HeaderMap) -> Result<(Identity, Uuid)> {
     let user = auth::identity(app, headers).await?;
     let (company, account) = app.bank.collection_binding().ok_or(Error::Forbidden)?;

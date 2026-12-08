@@ -120,7 +120,7 @@ async fn statement(
         page.as_str()
     };
     Json(json!({"totalElementos":2,"numeroDeElementos":1,"ultimaPagina":last,"transacoes":[{
- "idTransacao":id,"dataTransacao":params["dataFim"],"tipoTransacao":"PIX","tipoOperacao":if last{"D"}else{"C"},"valor":"145.38"}]})).into_response()
+ "idTransacao":id,"dataTransacao":params["dataFim"],"dataInclusao":format!("{} 13:45:30",params["dataFim"]),"tipoTransacao":"PIX","tipoOperacao":if last{"D"}else{"C"},"valor":"145.38"}]})).into_response()
 }
 const PIX_ID: &str = "TESTE00000000000000000000001";
 const REC_ID: &str = "RR1234567820240115abcdefghijk";
@@ -496,6 +496,7 @@ async fn exige_paginas_completas_e_ids_unicos() {
     let (client, state) = server(0).await;
     let records = client.statement(day, day).await.unwrap();
     assert_eq!(records.len(), 2);
+    assert_eq!(records[0].data_inclusao, Some(day));
     assert_eq!(records[1].signed_cents().unwrap(), -14538);
     state.scenario.store(7, SeqCst);
     assert!(matches!(
